@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+*.mojo text
+*.py text
+*.sh text eol=lf
+*.md text
+*.svg text
+
+# NumPy golden fixtures are generated test data; keep diffs out of reviews.
+tests/fixtures/*.txt linguist-generated=true

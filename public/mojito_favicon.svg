@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 19 256 256" role="img" aria-label="Mojito Logo">
+  <title>Mojito Logo</title>
+  <defs>
+    <linearGradient id="grad-top-back" gradientUnits="userSpaceOnUse" x1="138" y1="36" x2="138" y2="140">
+      <stop offset="0%" stop-color="#FFE047" />
+      <stop offset="55%" stop-color="#FF9500" />
+      <stop offset="100%" stop-color="#FF5100" />
+    </linearGradient>
+    <linearGradient id="grad-top-front" gradientUnits="userSpaceOnUse" x1="138" y1="48" x2="138" y2="144">
+      <stop offset="0%" stop-color="#FFC426" />
+      <stop offset="58%" stop-color="#FF7700" />
+      <stop offset="100%" stop-color="#ED3B00" />
+    </linearGradient>
+    <linearGradient id="grad-right-front" gradientUnits="userSpaceOnUse" x1="147" y1="108" x2="215" y2="256">
+      <stop offset="0%" stop-color="#FF7800" />
+      <stop offset="48%" stop-color="#E63200" />
+      <stop offset="100%" stop-color="#AD0E0E" />
+    </linearGradient>
+    <linearGradient id="grad-right-back" gradientUnits="userSpaceOnUse" x1="185" y1="98" x2="238" y2="246">
+      <stop offset="0%" stop-color="#F56600" />
+      <stop offset="50%" stop-color="#D62800" />
+      <stop offset="100%" stop-color="#990A0D" />
+    </linearGradient>
+    <linearGradient id="grad-m" gradientUnits="userSpaceOnUse" x1="84" y1="100" x2="84" y2="258">
+      <stop offset="0%" stop-color="#FF7E00" />
+      <stop offset="46%" stop-color="#E62600" />
+      <stop offset="100%" stop-color="#A80C0F" />
+    </linearGradient>
+    <linearGradient id="grad-flame-outer" gradientUnits="userSpaceOnUse" x1="84" y1="258" x2="84" y2="148">
+      <stop offset="0%" stop-color="#FFB700" stop-opacity="0.92" />
+      <stop offset="52%" stop-color="#FF7B00" stop-opacity="0.62" />
+      <stop offset="100%" stop-color="#FF3D00" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="grad-flame-inner" gradientUnits="userSpaceOnUse" x1="84" y1="256" x2="84" y2="178">
+      <stop offset="0%" stop-color="#FFE066" stop-opacity="0.9" />
+      <stop offset="58%" stop-color="#FFB800" stop-opacity="0.5" />
+      <stop offset="100%" stop-color="#FF8800" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="clip-m">
+      <path d="M40 104.8 Q40 103 41.61 103.8 L59.75 112.88 Q61.36 113.68 61.91 115.39 L83.95 184.02 Q84.5 185.73 85.27 184.1 L106.87 138.45 Q107.64 136.82 109.25 137.62 L127.39 146.7 Q129 147.5 129 149.3 L129 253.7 Q129 255.5 127.39 254.7 L111.03 246.51 Q109.42 245.71 109.42 243.91 L109.42 178.39 Q109.42 176.59 108.52 178.15 L88.96 211.87 Q88.06 213.43 86.45 212.63 L82.55 210.67 Q80.94 209.87 80.32 208.18 L60.2 153.36 Q59.58 151.67 59.58 153.47 L59.58 218.99 Q59.58 220.79 57.97 219.99 L41.61 211.8 Q40 211 40 209.2 Z" />
+    </clipPath>
+  </defs>
+
+  <path fill="url(#grad-top-back)" d="M136.03 81.02 Q138 82 139.97 81.02 L179.03 61.48 Q181 60.5 179.03 59.52 L139.97 39.98 Q138 39 136.03 39.98 L96.97 59.52 Q95 60.5 96.97 61.48 Z M191.03 108.52 Q193 109.5 194.97 108.52 L234.03 88.98 Q236 88 234.03 87.02 L194.97 67.48 Q193 66.5 191.03 67.48 L151.97 87.02 Q150 88 151.97 88.98 Z" />
+  <path fill="url(#grad-top-front)" d="M81.03 108.52 Q83 109.5 84.97 108.52 L124.03 88.98 Q126 88 124.03 87.02 L84.97 67.48 Q83 66.5 81.03 67.48 L41.97 87.02 Q40 88 41.97 88.98 Z M136.03 136.02 Q138 137 139.97 136.02 L179.03 116.48 Q181 115.5 179.03 114.52 L139.97 94.98 Q138 94 136.03 94.98 L96.97 114.52 Q95 115.5 96.97 116.48 Z" />
+  <path fill="url(#grad-right-front)" d="M147 149.7 Q147 147.5 148.97 146.52 L183.53 129.23 Q185.5 128.25 185.5 130.45 L185.5 173.8 Q185.5 176 183.53 176.98 L148.97 194.27 Q147 195.25 147 193.05 Z M147 209.95 Q147 207.75 148.97 206.77 L183.53 189.48 Q185.5 188.5 185.5 190.7 L185.5 234.05 Q185.5 236.25 183.53 237.23 L148.97 254.52 Q147 255.5 147 253.3 Z" />
+  <path fill="url(#grad-right-back)" d="M197.5 124.45 Q197.5 122.25 199.47 121.27 L234.03 103.98 Q236 103 236 105.2 L236 148.55 Q236 150.75 234.03 151.73 L199.47 169.02 Q197.5 170 197.5 167.8 Z M197.5 184.7 Q197.5 182.5 199.47 181.52 L234.03 164.23 Q236 163.25 236 165.45 L236 208.8 Q236 211 234.03 211.98 L199.47 229.27 Q197.5 230.25 197.5 228.05 Z" />
+
+  <path fill="url(#grad-m)" d="M40 104.8 Q40 103 41.61 103.8 L59.75 112.88 Q61.36 113.68 61.91 115.39 L83.95 184.02 Q84.5 185.73 85.27 184.1 L106.87 138.45 Q107.64 136.82 109.25 137.62 L127.39 146.7 Q129 147.5 129 149.3 L129 253.7 Q129 255.5 127.39 254.7 L111.03 246.51 Q109.42 245.71 109.42 243.91 L109.42 178.39 Q109.42 176.59 108.52 178.15 L88.96 211.87 Q88.06 213.43 86.45 212.63 L82.55 210.67 Q80.94 209.87 80.32 208.18 L60.2 153.36 Q59.58 151.67 59.58 153.47 L59.58 218.99 Q59.58 220.79 57.97 219.99 L41.61 211.8 Q40 211 40 209.2 Z" />
+  <g clip-path="url(#clip-m)">
+    <path fill="url(#grad-flame-outer)" d="M34 228 C43 196, 56 184, 53 152 C64 168, 70 186, 78 202 C88 182, 99 170, 107 148 C113 176, 123 194, 134 222 L134 268 L34 222 Z" />
+    <path fill="url(#grad-flame-inner)" d="M38 228 C46 208, 54 198, 55 180 C62 194, 68 208, 78 220 C90 206, 102 198, 111 178 C116 200, 124 218, 132 240 L132 266 L38 222 Z" />
+  </g>
+</svg>

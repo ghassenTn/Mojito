@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 284" role="img" aria-label="Mojito Logo">
+  <title>Mojito Logo</title>
+  <defs>
+    <!-- Top face: luminous molten gold to blaze orange -->
+    <linearGradient id="grad-top-back" gradientUnits="userSpaceOnUse" x1="138" y1="36" x2="138" y2="140">
+      <stop offset="0%" stop-color="#FFE047"/>
+      <stop offset="55%" stop-color="#FF9500"/>
+      <stop offset="100%" stop-color="#FF5100"/>
+    </linearGradient>
+    <linearGradient id="grad-top-front" gradientUnits="userSpaceOnUse" x1="138" y1="48" x2="138" y2="144">
+      <stop offset="0%" stop-color="#FFC426"/>
+      <stop offset="58%" stop-color="#FF7700"/>
+      <stop offset="100%" stop-color="#ED3B00"/>
+    </linearGradient>
+
+    <!-- Right face: unified fiery orange to volcanic crimson with subtle front-to-back depth -->
+    <linearGradient id="grad-right-front" gradientUnits="userSpaceOnUse" x1="147" y1="108" x2="215" y2="256">
+      <stop offset="0%" stop-color="#FF7800"/>
+      <stop offset="48%" stop-color="#E63200"/>
+      <stop offset="100%" stop-color="#AD0E0E"/>
+    </linearGradient>
+    <linearGradient id="grad-right-back" gradientUnits="userSpaceOnUse" x1="185" y1="98" x2="238" y2="246">
+      <stop offset="0%" stop-color="#F56600"/>
+      <stop offset="50%" stop-color="#D62800"/>
+      <stop offset="100%" stop-color="#990A0D"/>
+    </linearGradient>
+
+    <!-- Left face M: vibrant fire gradient + smooth rising ember core -->
+    <linearGradient id="grad-m" gradientUnits="userSpaceOnUse" x1="84" y1="100" x2="84" y2="258">
+      <stop offset="0%" stop-color="#FF7E00"/>
+      <stop offset="46%" stop-color="#E62600"/>
+      <stop offset="100%" stop-color="#A80C0F"/>
+    </linearGradient>
+    <linearGradient id="grad-flame-outer" gradientUnits="userSpaceOnUse" x1="84" y1="258" x2="84" y2="148">
+      <stop offset="0%" stop-color="#FFB700" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#FF7B00" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#FF3D00" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="grad-flame-inner" gradientUnits="userSpaceOnUse" x1="84" y1="256" x2="84" y2="178">
+      <stop offset="0%" stop-color="#FFE066" stop-opacity="0.9"/>
+      <stop offset="58%" stop-color="#FFB800" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#FF8800" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Wordmark: crisp high-contrast fire gradient for both light and dark themes -->
+    <linearGradient id="grad-wordmark" gradientUnits="userSpaceOnUse" x1="460" y1="94" x2="460" y2="214">
+      <stop offset="0%" stop-color="#FFB800"/>
+      <stop offset="42%" stop-color="#FF5E00"/>
+      <stop offset="82%" stop-color="#E32200"/>
+      <stop offset="100%" stop-color="#BA120A"/>
+    </linearGradient>
+    <linearGradient id="grad-flame-dot" gradientUnits="userSpaceOnUse" x1="490" y1="88" x2="490" y2="118">
+      <stop offset="0%" stop-color="#FFE047"/>
+      <stop offset="58%" stop-color="#FF8400"/>
+      <stop offset="100%" stop-color="#F03A00"/>
+    </linearGradient>
+
+    <clipPath id="clip-m">
+      <path d="M40.00 104.80 Q40.00 103.00 41.61 103.80 L59.75 112.88 Q61.36 113.68 61.91 115.39 L83.95 184.02 Q84.50 185.73 85.27 184.10 L106.87 138.45 Q107.64 136.82 109.25 137.62 L127.39 146.70 Q129.00 147.50 129.00 149.30 L129.00 253.70 Q129.00 255.50 127.39 254.70 L111.03 246.51 Q109.42 245.71 109.42 243.91 L109.42 178.39 Q109.42 176.59 108.52 178.15 L88.96 211.87 Q88.06 213.43 86.45 212.63 L82.55 210.67 Q80.94 209.87 80.32 208.18 L60.20 153.36 Q59.58 151.67 59.58 153.47 L59.58 218.99 Q59.58 220.79 57.97 219.99 L41.61 211.80 Q40.00 211.00 40.00 209.20 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Isometric Cube Icon -->
+  <g id="icon">
+    <!-- Top 4 tiles -->
+    <path fill="url(#grad-top-back)" d="M136.03 81.02 Q138.00 82.00 139.97 81.02 L179.03 61.48 Q181.00 60.50 179.03 59.52 L139.97 39.98 Q138.00 39.00 136.03 39.98 L96.97 59.52 Q95.00 60.50 96.97 61.48 Z"/>
+    <path fill="url(#grad-top-back)" d="M191.03 108.52 Q193.00 109.50 194.97 108.52 L234.03 88.98 Q236.00 88.00 234.03 87.02 L194.97 67.48 Q193.00 66.50 191.03 67.48 L151.97 87.02 Q150.00 88.00 151.97 88.98 Z"/>
+    <path fill="url(#grad-top-front)" d="M81.03 108.52 Q83.00 109.50 84.97 108.52 L124.03 88.98 Q126.00 88.00 124.03 87.02 L84.97 67.48 Q83.00 66.50 81.03 67.48 L41.97 87.02 Q40.00 88.00 41.97 88.98 Z"/>
+    <path fill="url(#grad-top-front)" d="M136.03 136.02 Q138.00 137.00 139.97 136.02 L179.03 116.48 Q181.00 115.50 179.03 114.52 L139.97 94.98 Q138.00 94.00 136.03 94.98 L96.97 114.52 Q95.00 115.50 96.97 116.48 Z"/>
+
+    <!-- Right 4 tiles -->
+    <path fill="url(#grad-right-front)" d="M147.00 149.70 Q147.00 147.50 148.97 146.52 L183.53 129.23 Q185.50 128.25 185.50 130.45 L185.50 173.80 Q185.50 176.00 183.53 176.98 L148.97 194.27 Q147.00 195.25 147.00 193.05 Z"/>
+    <path fill="url(#grad-right-front)" d="M147.00 209.95 Q147.00 207.75 148.97 206.77 L183.53 189.48 Q185.50 188.50 185.50 190.70 L185.50 234.05 Q185.50 236.25 183.53 237.23 L148.97 254.52 Q147.00 255.50 147.00 253.30 Z"/>
+    <path fill="url(#grad-right-back)" d="M197.50 124.45 Q197.50 122.25 199.47 121.27 L234.03 103.98 Q236.00 103.00 236.00 105.20 L236.00 148.55 Q236.00 150.75 234.03 151.73 L199.47 169.02 Q197.50 170.00 197.50 167.80 Z"/>
+    <path fill="url(#grad-right-back)" d="M197.50 184.70 Q197.50 182.50 199.47 181.52 L234.03 164.23 Q236.00 163.25 236.00 165.45 L236.00 208.80 Q236.00 211.00 234.03 211.98 L199.47 229.27 Q197.50 230.25 197.50 228.05 Z"/>
+
+    <!-- Left face M with integrated molten-flame wave -->
+    <path fill="url(#grad-m)" d="M40.00 104.80 Q40.00 103.00 41.61 103.80 L59.75 112.88 Q61.36 113.68 61.91 115.39 L83.95 184.02 Q84.50 185.73 85.27 184.10 L106.87 138.45 Q107.64 136.82 109.25 137.62 L127.39 146.70 Q129.00 147.50 129.00 149.30 L129.00 253.70 Q129.00 255.50 127.39 254.70 L111.03 246.51 Q109.42 245.71 109.42 243.91 L109.42 178.39 Q109.42 176.59 108.52 178.15 L88.96 211.87 Q88.06 213.43 86.45 212.63 L82.55 210.67 Q80.94 209.87 80.32 208.18 L60.20 153.36 Q59.58 151.67 59.58 153.47 L59.58 218.99 Q59.58 220.79 57.97 219.99 L41.61 211.80 Q40.00 211.00 40.00 209.20 Z"/>
+    <g clip-path="url(#clip-m)">
+      <path fill="url(#grad-flame-outer)" d="M34 228 C43 196, 56 184, 53 152 C64 168, 70 186, 78 202 C88 182, 99 170, 107 148 C113 176, 123 194, 134 222 L134 268 L34 222 Z"/>
+      <path fill="url(#grad-flame-inner)" d="M38 228 C46 208, 54 198, 55 180 C62 194, 68 208, 78 220 C90 206, 102 198, 111 178 C116 200, 124 218, 132 240 L132 266 L38 222 Z"/>
+    </g>
+  </g>
+
+  <!-- Mojito Wordmark -->
+  <g id="wordmark" fill="url(#grad-wordmark)">
+    <!-- M -->
+    <path d="M276 192v-90h19.5l27.5 52.5L350.5 102H370v90h-18.5v-57.5L329 176h-12l-22.5-41.5V192Z"/>
+    <!-- o -->
+    <path fill-rule="evenodd" d="M417 125.5c19.2 0 33.5 14.2 33.5 34s-14.3 34-33.5 34-33.5-14.2-33.5-34 14.3-34 33.5-34Zm0 15.5c-9.8 0-15.8 7.5-15.8 18.5s6 18.5 15.8 18.5 15.8-7.5 15.8-18.5-6-18.5-15.8-18.5Z"/>
+    <!-- j -->
+    <path d="M463.5 127h18v63.5c0 17.5-10.2 27.5-27.5 27.5h-8v-15h6.5c7.2 0 11-3.8 11-11.8Z"/>
+    <!-- i -->
+    <path d="M499.5 127h18v65h-18Z"/>
+    <!-- t -->
+    <path d="M540 108h18v19h17v14.8h-17v27.5c0 5.8 2.4 8.5 8 8.5h9.5V192h-14c-14.2 0-21.5-7.2-21.5-21.5v-28.7h-12V127h12Z"/>
+    <!-- o -->
+    <path fill-rule="evenodd" d="M617.5 125.5c19.2 0 33.5 14.2 33.5 34s-14.3 34-33.5 34-33.5-14.2-33.5-34 14.3-34 33.5-34Zm0 15.5c-9.8 0-15.8 7.5-15.8 18.5s6 18.5 15.8 18.5 15.8-7.5 15.8-18.5-6-18.5-15.8-18.5Z"/>
+
+    <!-- Stylized flame tittles on j and i -->
+    <path fill="url(#grad-flame-dot)" d="M474.3 94.5C474.7 100.5, 481.7 105.8, 481.7 111.0A9.2 9.2 0 1 1 463.3 111.0C463.3 105.2, 469.5 101.2, 474.3 94.5Z"/>
+    <path fill="url(#grad-flame-dot)" d="M510.3 94.5C510.7 100.5, 517.7 105.8, 517.7 111.0A9.2 9.2 0 1 1 499.3 111.0C499.3 105.2, 505.5 101.2, 510.3 94.5Z"/>
+  </g>
+</svg>
