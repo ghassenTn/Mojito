@@ -2,13 +2,16 @@
 
 ## Branch model
 
-- `main` — release snapshots. Merged only from `develop` through a pull request.
-- `develop` — the default branch and integration target for all work.
+- `main` — default branch and latest stable release. Updated from `develop`
+  through a pull request.
+- `develop` — integration branch for the next release (v1.2) and base for all
+  feature/fix pull requests.
 - `feature/<short-name>` — branches created from `develop` for a change.
 - `fix/<short-name>` — branches created from `develop` for a bug fix.
 
 `develop` is protected: direct pushes, force pushes, and branch deletion are
-disabled. Every change must arrive through a pull request.
+disabled. Every change must arrive through a pull request opened against
+`develop`.
 
 ## Workflow
 
