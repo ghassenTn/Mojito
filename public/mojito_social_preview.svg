@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <title>Mojito — NumPy-compatible numerical computing for Mojo</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFDF8"/>
+      <stop offset="0.55" stop-color="#FFF7ED"/>
+      <stop offset="1" stop-color="#FFEBD5"/>
+    </linearGradient>
+    <radialGradient id="glow-a" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FF8A00" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#FF8A00" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-b" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFC400" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FFC400" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFD21E"/>
+      <stop offset="0.5" stop-color="#FF7A00"/>
+      <stop offset="1" stop-color="#C81E00"/>
+    </linearGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.2" fill="#C78A5A" opacity="0.16"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+  <circle cx="1080" cy="20" r="330" fill="url(#glow-a)"/>
+  <circle cx="120" cy="640" r="320" fill="url(#glow-b)"/>
+
+  <image href="mojito.svg" x="290" y="70" width="700" height="292"/>
+
+  <text x="640" y="428" text-anchor="middle" font-family="DejaVu Sans" font-weight="bold" font-size="38" fill="#3A1B0B">NumPy-compatible numerical computing for Mojo</text>
+  <text x="640" y="484" text-anchor="middle" font-family="DejaVu Sans" font-size="25" fill="#8B4A21">14 numeric dtypes · zero-copy views · FFT · 17,886 golden fixtures</text>
+
+  <rect x="0" y="632" width="1280" height="8" fill="url(#bar)"/>
+</svg>

@@ -96,7 +96,8 @@ Mojito/
 │   └── KNOWN_DIVERGENCES.md               # consolidated divergence registry
 ├── public/
 │   ├── mojito.svg                         # full wordmark logo
-│   └── mojito_favicon.svg                 # square icon / favicon
+│   ├── mojito_favicon.svg                 # square icon / favicon
+│   └── mojito_social_preview.png          # 1280x640 GitHub social preview
 └── build/                                 # git-ignored local binaries and benchmark logs
 ```
 
