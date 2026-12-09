@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/mojito.svg" alt="Mojito logo" width="460">
+</p>
+
 # Mojito (`mojito` v1.1.0)
 
 An architecturally faithful, SIMD-accelerated port of the numeric in-memory subset of
@@ -90,6 +94,9 @@ Mojito/
 │   └── results.md                         # Full baseline -> optimized tables and environment details
 ├── docs/
 │   └── KNOWN_DIVERGENCES.md               # consolidated divergence registry
+├── public/
+│   ├── mojito.svg                         # full wordmark logo
+│   └── mojito_favicon.svg                 # square icon / favicon
 └── build/                                 # git-ignored local binaries and benchmark logs
 ```
 
