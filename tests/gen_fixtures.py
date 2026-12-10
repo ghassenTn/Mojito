@@ -6106,6 +6106,8 @@ def main() -> None:
     _generate_step13()
     _generate_step14()
     _generate_step17()
+    _generate_step18()
+    _generate_step19()
 
 
 
@@ -8603,6 +8605,1549 @@ def _generate_step17() -> None:
 
     path = FIXTURE_DIR / "step17.txt"
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Step 18 — mojito.random (v1.2.0) bit-exact differential fixtures
+# ---------------------------------------------------------------------------
+
+
+def _step18_fnv1a(data: bytes) -> str:
+    h = 0xCBF29CE484222325
+    for b in data:
+        h ^= b
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
+
+
+def _step18_shape(arr: np.ndarray) -> str:
+    return "()" if arr.ndim == 0 else ",".join(str(d) for d in arr.shape)
+
+
+def _step18_emit_arr(
+    lines: list[str], op: str, args: list[str], arr: np.ndarray
+) -> None:
+    c_arr = arr if arr.ndim == 0 else np.ascontiguousarray(arr)
+    raw = c_arr.tobytes()
+    lines.extend(_case(op, *args))
+    lines.append(f"expect_dtype|{c_arr.dtype.name}")
+    lines.append(f"expect_shape|{_step18_shape(c_arr)}")
+    lines.append(f"expect_hash|{_step18_fnv1a(raw)}")
+    if c_arr.size <= 16:
+        lines.append(f"expect_hex|{raw.hex()}")
+    lines.append("")
+
+
+def _step18_emit_err(
+    lines: list[str], tag: str, fn
+) -> None:
+    try:
+        fn()
+    except Exception as exc:
+        lines.extend(_case("rand_err", tag))
+        lines.append(f"expect_error|{type(exc).__name__}: {exc}")
+        lines.append("")
+        return
+    raise AssertionError(f"step18 error case {tag!r} did not raise in NumPy")
+
+
+def _step18_mk_bg(bg_name: str, seed: int):
+    return np.random.PCG64(seed) if bg_name == "pcg64" else np.random.Philox(seed)
+
+
+def _step18_mk_rng(bg_name: str, seed: int) -> np.random.Generator:
+    return np.random.Generator(_step18_mk_bg(bg_name, seed))
+
+
+def _generate_step18() -> None:
+    lines = _header()
+    lines.append(
+        "# Step 18: mojito.random (SeedSequence, PCG64, Philox, Generator)"
+    )
+    lines.append("")
+
+    # 1. SeedSequence (~128 cases)
+    ss_seeds = [
+        ("0", 0),
+        ("1", 1),
+        ("42", 42),
+        ("12345", 12345),
+        ("3735928495", 0xDEADBEAF),
+        ("180388626432", 42 << 32),
+        ("18446744073709551615", (1 << 64) - 1),
+        ("list:", []),
+        ("list:0", [0]),
+        ("list:1,2,3,4", [1, 2, 3, 4]),
+        (
+            "list:3735928559,195939070,229505742,305419896",
+            [3735928559, 195939070, 229505742, 305419896],
+        ),
+        ("list:0,0,0,0,0", [0, 0, 0, 0, 0]),
+        ("list:1,2,3,4,5,6,7,8", [1, 2, 3, 4, 5, 6, 7, 8]),
+    ]
+    for seed_tok, seed_val in ss_seeds:
+        for sk_tok, sk_val in [("none", ()), ("0", (0,)), ("0,1", (0, 1))]:
+            for ps in (4, 6):
+                for dt in ("uint32", "uint64"):
+                    n_w = 4 if dt == "uint32" else 2
+                    ss = np.random.SeedSequence(
+                        seed_val, spawn_key=sk_val, pool_size=ps
+                    )
+                    out = ss.generate_state(n_w, dtype=np.dtype(dt))
+                    _step18_emit_arr(
+                        lines,
+                        "seed_seq",
+                        [seed_tok, sk_tok, str(ps), str(n_w), dt],
+                        out,
+                    )
+    for seed_tok, seed_val in [("42", 42), ("0", 0), ("list:7,9", [7, 9])]:
+        for n_kids in (1, 3, 5):
+            ss = np.random.SeedSequence(seed_val)
+            kids = ss.spawn(n_kids)
+            for k_idx, kid in enumerate(kids):
+                out = kid.generate_state(4, dtype=np.uint32)
+                _step18_emit_arr(
+                    lines,
+                    "seed_seq_spawn",
+                    [seed_tok, str(n_kids), str(k_idx)],
+                    out,
+                )
+
+    # 2. PCG64 & Philox raw streams, advance, jumped, spawn (~500 cases)
+    raw_seeds = [0, 1, 42, 0xDEADBEAF, 9876543210987654321]
+    raw_lens = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 32, 64, 257, 1000]
+    for bg_name in ("pcg64", "philox"):
+        for sd in raw_seeds:
+            for n in raw_lens:
+                bg = _step18_mk_bg(bg_name, sd)
+                arr = bg.random_raw(n)
+                _step18_emit_arr(
+                    lines, "bg_raw", [bg_name, str(sd), str(n)], arr
+                )
+        # advance (signed & unsigned, plus 2^64+42)
+        adv_deltas = [
+            0, 1, 2, 3, 4, 5, 7, 16, 100, 10000, -1, -5, -100,
+            (1 << 64) + 42,
+        ]
+        for sd in (0, 42, 0xDEADBEAF):
+            for delta in adv_deltas:
+                bg = _step18_mk_bg(bg_name, sd)
+                bg.advance(delta)
+                arr = bg.random_raw(16)
+                _step18_emit_arr(
+                    lines, "bg_adv", [bg_name, str(sd), str(delta)], arr
+                )
+        # jumped
+        for sd in (0, 42, 0xDEADBEAF, 12345):
+            for jmp in (0, 1, 2, 3, -1):
+                bg = _step18_mk_bg(bg_name, sd).jumped(jmp)
+                arr = bg.random_raw(16)
+                _step18_emit_arr(
+                    lines, "bg_jump", [bg_name, str(sd), str(jmp)], arr
+                )
+        # spawn
+        for sd in (42, 999):
+            kids = _step18_mk_bg(bg_name, sd).spawn(4)
+            for k_idx, kid in enumerate(kids):
+                _step18_emit_arr(
+                    lines,
+                    "bg_spawn",
+                    [bg_name, str(sd), "4", str(k_idx)],
+                    kid.random_raw(16),
+                )
+    # Philox explicit counter / key cases
+    for c0, c1, k0, k1 in [
+        (0, 0, 0, 0),
+        (1, 0, 42, 99),
+        ((1 << 64) - 2, 0, 0x123456789ABCDEF0, 0xFEDCBA9876543210),
+        ((1 << 64) - 1, (1 << 64) - 1, 7, 13),
+    ]:
+        ph = np.random.Philox(
+            counter=np.array([c0, c1, 0, 0], dtype=np.uint64),
+            key=np.array([k0, k1], dtype=np.uint64),
+        )
+        _step18_emit_arr(
+            lines,
+            "philox_ck",
+            [str(c0), str(c1), str(k0), str(k1)],
+            ph.random_raw(32),
+        )
+
+    # 3. random & uniform (~440 cases)
+    shapes_1d = [
+        ("none", None),
+        ("0", (0,)),
+        ("1", (1,)),
+        ("3", (3,)),
+        ("4", (4,)),
+        ("5", (5,)),
+        ("7", (7,)),
+        ("8", (8,)),
+        ("9", (9,)),
+        ("15", (15,)),
+        ("16", (16,)),
+        ("17", (17,)),
+        ("31", (31,)),
+        ("32", (32,)),
+        ("33", (33,)),
+        ("64", (64,)),
+        ("257", (257,)),
+        ("1000", (1000,)),
+        ("2x3", (2, 3)),
+        ("4x5", (4, 5)),
+        ("2x3x4", (2, 3, 4)),
+    ]
+    for bg_name in ("pcg64", "philox"):
+        for sd in (42, 12345):
+            for dt in ("float64", "float32"):
+                for sh_tok, sh in shapes_1d:
+                    rng = _step18_mk_rng(bg_name, sd)
+                    val = np.asarray(
+                        rng.random(size=sh, dtype=np.dtype(dt)),
+                        dtype=np.dtype(dt),
+                    )
+                    _step18_emit_arr(
+                        lines, "random", [bg_name, str(sd), dt, sh_tok], val
+                    )
+        # out= C & F order (random, standard_normal, standard_exponential)
+        for dt in ("float64", "float32"):
+            for order in ("C", "F"):
+                rng = _step18_mk_rng(bg_name, 77)
+                buf = np.empty((4, 5), dtype=np.dtype(dt), order=order)
+                rng.random(dtype=np.dtype(dt), out=buf)
+                _step18_emit_arr(
+                    lines, "random_out", [bg_name, "77", dt, order], buf
+                )
+                rng = _step18_mk_rng(bg_name, 77)
+                buf2 = np.empty((4, 5), dtype=np.dtype(dt), order=order)
+                rng.standard_normal(dtype=np.dtype(dt), out=buf2)
+                _step18_emit_arr(
+                    lines, "std_normal_out", [bg_name, "77", dt, order], buf2
+                )
+                rng = _step18_mk_rng(bg_name, 77)
+                buf3 = np.empty((4, 5), dtype=np.dtype(dt), order=order)
+                rng.standard_exponential(dtype=np.dtype(dt), out=buf3)
+                _step18_emit_arr(
+                    lines, "std_exp_out", [bg_name, "77", dt, order], buf3
+                )
+            # standard_gamma C-contiguous out=
+            for sh_p in (0.5, 1.0, 2.5):
+                rng = _step18_mk_rng(bg_name, 77)
+                buf_g = np.empty((4, 5), dtype=np.dtype(dt), order="C")
+                rng.standard_gamma(sh_p, dtype=np.dtype(dt), out=buf_g)
+                _step18_emit_arr(
+                    lines,
+                    "std_gamma_out",
+                    [bg_name, "77", dt, repr(sh_p)],
+                    buf_g,
+                )
+        # uniform scalar & broadcast
+        for lo, hi in [(0.0, 1.0), (-2.5, 7.5), (5.0, 5.0), (-1e6, 1e6)]:
+            for sh_tok, sh in [
+                ("none", None), ("0", (0,)), ("1", (1,)), ("5", (5,)),
+                ("16", (16,)), ("257", (257,)), ("515", (515,)), ("3x4", (3, 4)),
+            ]:
+                rng = _step18_mk_rng(bg_name, 42)
+                val = np.asarray(rng.uniform(lo, hi, size=sh))
+                _step18_emit_arr(
+                    lines,
+                    "uniform",
+                    [bg_name, "42", repr(lo), repr(hi), sh_tok],
+                    val,
+                )
+        # uniform broadcast
+        rng = _step18_mk_rng(bg_name, 42)
+        u_bc = rng.uniform(
+            np.array([[-2.0], [1.0]]), np.array([2.0, 5.0, 10.0])
+        )
+        _step18_emit_arr(lines, "uniform_bcast", [bg_name, "42"], u_bc)
+
+    # 4. standard_normal, normal, standard_exponential, exponential (~380 cases)
+    zig_shapes = [
+        ("none", None), ("0", (0,)), ("1", (1,)), ("3", (3,)), ("4", (4,)),
+        ("5", (5,)), ("7", (7,)), ("8", (8,)), ("9", (9,)), ("15", (15,)),
+        ("16", (16,)), ("17", (17,)), ("64", (64,)), ("257", (257,)),
+        ("2000", (2000,)), ("3x5", (3, 5)),
+    ]
+    for bg_name in ("pcg64", "philox"):
+        for sd in (42, 12345):
+            for dt in ("float64", "float32"):
+                for sh_tok, sh in zig_shapes:
+                    rng = _step18_mk_rng(bg_name, sd)
+                    val = np.asarray(
+                        rng.standard_normal(size=sh, dtype=np.dtype(dt)),
+                        dtype=np.dtype(dt),
+                    )
+                    _step18_emit_arr(
+                        lines, "std_normal", [bg_name, str(sd), dt, sh_tok], val
+                    )
+                for method in ("zig", "inv"):
+                    for sh_tok, sh in zig_shapes[:12] + [("2000", (2000,))]:
+                        rng = _step18_mk_rng(bg_name, sd)
+                        val = np.asarray(
+                            rng.standard_exponential(
+                                size=sh, dtype=np.dtype(dt), method=method
+                            ),
+                            dtype=np.dtype(dt),
+                        )
+                        _step18_emit_arr(
+                            lines,
+                            "std_exp",
+                            [bg_name, str(sd), dt, method, sh_tok],
+                            val,
+                        )
+        for lc, sc in [(0.0, 1.0), (-3.5, 2.25), (10.0, 0.0)]:
+            for sh_tok, sh in [
+                ("none", None), ("1", (1,)), ("7", (7,)), ("257", (257,)),
+                ("520", (520,)),
+            ]:
+                rng = _step18_mk_rng(bg_name, 42)
+                val = np.asarray(rng.normal(lc, sc, size=sh))
+                _step18_emit_arr(
+                    lines,
+                    "normal",
+                    [bg_name, "42", repr(lc), repr(sc), sh_tok],
+                    val,
+                )
+        for sc in (0.0, 0.5, 1.0, 3.5):
+            for sh_tok, sh in [
+                ("none", None), ("1", (1,)), ("7", (7,)), ("257", (257,)),
+            ]:
+                rng = _step18_mk_rng(bg_name, 42)
+                val = np.asarray(rng.exponential(sc, size=sh))
+                _step18_emit_arr(
+                    lines, "exp", [bg_name, "42", repr(sc), sh_tok], val
+                )
+        # broadcast normal & exponential
+        rng = _step18_mk_rng(bg_name, 42)
+        _step18_emit_arr(
+            lines,
+            "normal_bcast",
+            [bg_name, "42"],
+            rng.normal(np.array([[0.0], [5.0]]), np.array([1.0, 2.0, 0.5])),
+        )
+        rng = _step18_mk_rng(bg_name, 42)
+        _step18_emit_arr(
+            lines,
+            "exp_bcast",
+            [bg_name, "42"],
+            rng.exponential(np.array([0.0, 1.0, 2.5, 10.0])),
+        )
+
+    # 5. integers across all 9 integer/bool dtypes (~460 cases)
+    int_specs = [
+        ("bool", 0, 2, False),
+        ("bool", 0, 1, True),
+        ("bool", 1, 1, True),
+        ("int8", -128, 127, True),
+        ("int8", -10, 10, False),
+        ("int8", 0, 16, False),
+        ("uint8", 0, 255, True),
+        ("uint8", 10, 200, False),
+        ("int16", -32768, 32767, True),
+        ("int16", -1000, 1000, False),
+        ("uint16", 0, 65535, True),
+        ("uint16", 100, 50000, False),
+        ("int32", -2147483648, 2147483647, True),
+        ("int32", -500, 500, False),
+        ("int32", 0, 1024, False),
+        ("uint32", 0, 4294967295, True),
+        ("uint32", 5, 1000000, False),
+        ("int64", -(1 << 63), (1 << 63) - 1, True),
+        ("int64", -(1 << 50), 1 << 50, False),
+        ("int64", -50, 50, False),
+        ("int64", 0, 256, False),
+        ("int64", 7, 7, True),
+        ("uint64", 0, (1 << 64) - 1, True),
+        ("uint64", 0, 1000, False),
+        ("uint64", 10, (1 << 55), False),
+    ]
+    int_shapes = [
+        ("none", None), ("0", (0,)), ("1", (1,)), ("4", (4,)), ("7", (7,)),
+        ("8", (8,)), ("9", (9,)), ("33", (33,)), ("257", (257,)),
+    ]
+    for bg_name in ("pcg64", "philox"):
+        for sd in (42, 12345):
+            for dt, lo, hi, ep in int_specs:
+                for sh_tok, sh in int_shapes:
+                    rng = _step18_mk_rng(bg_name, sd)
+                    val = np.asarray(
+                        rng.integers(
+                            lo, hi, size=sh, dtype=np.dtype(dt), endpoint=ep
+                        ),
+                        dtype=np.dtype(dt),
+                    )
+                    _step18_emit_arr(
+                        lines,
+                        "integers",
+                        [
+                            bg_name,
+                            str(sd),
+                            dt,
+                            str(lo),
+                            str(hi),
+                            "1" if ep else "0",
+                            sh_tok,
+                        ],
+                        val,
+                    )
+        # high=None single-bound + broadcast
+        for dt in ("int64", "int32", "uint8", "bool"):
+            hi_v = 2 if dt == "bool" else 50
+            rng = _step18_mk_rng(bg_name, 42)
+            val = np.asarray(rng.integers(hi_v, size=32, dtype=np.dtype(dt)))
+            _step18_emit_arr(
+                lines, "integers_1arg", [bg_name, "42", dt, str(hi_v), "32"], val
+            )
+        rng = _step18_mk_rng(bg_name, 42)
+        bc = rng.integers(
+            np.array([[0], [10]]), np.array([15, 20, 30]), dtype=np.int32
+        )
+        _step18_emit_arr(lines, "integers_bcast", [bg_name, "42"], bc)
+
+    # 6. bytes, shuffle, permutation, permuted (~310 cases)
+    for bg_name in ("pcg64", "philox"):
+        for n in list(range(0, 34)) + [64, 100]:
+            rng = _step18_mk_rng(bg_name, 42)
+            raw = rng.bytes(n)
+            lines.extend(_case("bytes", bg_name, "42", str(n)))
+            lines.append(f"expect_hash|{_step18_fnv1a(raw)}")
+            if n <= 16:
+                lines.append(f"expect_hex|{raw.hex()}")
+            lines.append("")
+        # shuffle 1-D across dtypes & sizes
+        for dt in ("bool", "int8", "int16", "int32", "int64", "float32", "float64"):
+            for n in (0, 1, 2, 5, 16, 64):
+                rng = _step18_mk_rng(bg_name, 42)
+                arr = np.arange(n, dtype=np.int64).astype(np.dtype(dt))
+                rng.shuffle(arr)
+                _step18_emit_arr(
+                    lines, "shuffle_1d", [bg_name, "42", dt, str(n)], arr
+                )
+        # shuffle 2-D & 3-D across axes
+        for ax in (0, 1, -1):
+            for order in ("C", "F"):
+                rng = _step18_mk_rng(bg_name, 42)
+                arr = np.array(
+                    np.arange(24, dtype=np.int64).reshape(4, 6), order=order
+                )
+                rng.shuffle(arr, axis=ax)
+                _step18_emit_arr(
+                    lines, "shuffle_2d", [bg_name, "42", str(ax), order], arr
+                )
+        for ax in (0, 1, 2, -1):
+            rng = _step18_mk_rng(bg_name, 42)
+            arr = np.arange(24, dtype=np.int32).reshape(2, 3, 4)
+            rng.shuffle(arr, axis=ax)
+            _step18_emit_arr(
+                lines, "shuffle_3d", [bg_name, "42", str(ax)], arr
+            )
+        # permutation int & array
+        for n in (-1, 0, 1, 2, 5, 16, 64):
+            rng = _step18_mk_rng(bg_name, 42)
+            _step18_emit_arr(
+                lines, "perm_int", [bg_name, "42", str(n)], rng.permutation(n)
+            )
+        for ax in (0, 1, -1):
+            rng = _step18_mk_rng(bg_name, 42)
+            arr = np.arange(24, dtype=np.int64).reshape(4, 6)
+            _step18_emit_arr(
+                lines, "perm_2d", [bg_name, "42", str(ax)], rng.permutation(arr, axis=ax)
+            )
+        # permuted flat & axis, C & F, out=
+        for ax_tok, ax_val in [("none", None), ("0", 0), ("1", 1), ("-1", -1)]:
+            for order in ("C", "F"):
+                rng = _step18_mk_rng(bg_name, 42)
+                arr = np.array(
+                    np.arange(24, dtype=np.int64).reshape(4, 6), order=order
+                )
+                res = rng.permuted(arr, axis=ax_val)
+                _step18_emit_arr(
+                    lines, "permuted_2d", [bg_name, "42", ax_tok, order], res
+                )
+        # permuted out=in_place
+        for ax_tok, ax_val in [("none", None), ("0", 0), ("1", 1)]:
+            rng = _step18_mk_rng(bg_name, 42)
+            arr = np.arange(24, dtype=np.int64).reshape(4, 6)
+            rng.permuted(arr, axis=ax_val, out=arr)
+            _step18_emit_arr(
+                lines, "permuted_ip", [bg_name, "42", ax_tok], arr
+            )
+
+    # 7. choice (~240 cases)
+    for bg_name in ("pcg64", "philox"):
+        # Mode 1: replace=True, unweighted (bit-exact!)
+        for pop in (1, 5, 10, 50):
+            for sh_tok, sh in [
+                ("none", None), ("0", (0,)), ("1", (1,)), ("16", (16,)),
+                ("2x3", (2, 3)),
+            ]:
+                rng = _step18_mk_rng(bg_name, 42)
+                val = np.asarray(rng.choice(pop, size=sh, replace=True))
+                _step18_emit_arr(
+                    lines, "choice_int_u", [bg_name, "42", str(pop), sh_tok], val
+                )
+        # Mode 2: replace=True, weighted (bit-exact!)
+        p_sets = [
+            ("unif4", [0.25, 0.25, 0.25, 0.25]),
+            ("skew4", [0.1, 0.2, 0.3, 0.4]),
+            ("degen3", [0.0, 1.0, 0.0]),
+            ("zeros4", [0.0, 0.25, 0.75, 0.0]),
+        ]
+        for p_tok, p_list in p_sets:
+            p_arr = np.array(p_list, dtype=np.float64)
+            for sh_tok, sh in [
+                ("none", None), ("1", (1,)), ("16", (16,)), ("3x4", (3, 4)),
+            ]:
+                rng = _step18_mk_rng(bg_name, 42)
+                val = np.asarray(
+                    rng.choice(len(p_list), size=sh, replace=True, p=p_arr)
+                )
+                _step18_emit_arr(
+                    lines, "choice_int_p", [bg_name, "42", p_tok, sh_tok], val
+                )
+        # N-D array choice across axes (replace=True unweighted, bit-exact!)
+        for dt in ("int32", "int64", "float32", "float64"):
+            for ax in (0, 1, -1):
+                for sh_tok, sh in [("none", None), ("2", (2,)), ("2x2", (2, 2))]:
+                    rng = _step18_mk_rng(bg_name, 42)
+                    a = np.arange(24, dtype=np.int64).astype(np.dtype(dt)).reshape(2, 4, 3)
+                    val = np.asarray(rng.choice(a, size=sh, replace=True, axis=ax))
+                    _step18_emit_arr(
+                        lines,
+                        "choice_arr_u",
+                        [bg_name, "42", dt, str(ax), sh_tok],
+                        val,
+                    )
+
+    # 8. Scientific distributions: standard_gamma, gamma, beta, chisquare, binomial, poisson (~340 cases)
+    for bg_name in ("pcg64", "philox"):
+        for dt in ("float64", "float32"):
+            for sh_p in (0.0, 0.25, 0.5, 1.0, 2.5, 10.0):
+                for sz_tok, sz in [("none", None), ("1", (1,)), ("16", (16,)), ("100", (100,))]:
+                    rng = _step18_mk_rng(bg_name, 42)
+                    val = np.asarray(
+                        rng.standard_gamma(sh_p, size=sz, dtype=np.dtype(dt)),
+                        dtype=np.dtype(dt),
+                    )
+                    _step18_emit_arr(
+                        lines,
+                        "std_gamma",
+                        [bg_name, "42", dt, repr(sh_p), sz_tok],
+                        val,
+                    )
+        for sh_p, sc in [(0.5, 2.0), (1.0, 3.5), (2.5, 1.5), (10.0, 0.25)]:
+            for sz_tok, sz in [("none", None), ("16", (16,)), ("100", (100,))]:
+                rng = _step18_mk_rng(bg_name, 42)
+                _step18_emit_arr(
+                    lines,
+                    "gamma",
+                    [bg_name, "42", repr(sh_p), repr(sc), sz_tok],
+                    np.asarray(rng.gamma(sh_p, sc, size=sz)),
+                )
+        for a_p, b_p in [(0.5, 0.5), (1e-5, 1e-5), (2.0, 5.0), (1.0, 3.0), (0.3, 4.0)]:
+            for sz_tok, sz in [("none", None), ("16", (16,)), ("100", (100,))]:
+                rng = _step18_mk_rng(bg_name, 42)
+                _step18_emit_arr(
+                    lines,
+                    "beta",
+                    [bg_name, "42", repr(a_p), repr(b_p), sz_tok],
+                    np.asarray(rng.beta(a_p, b_p, size=sz)),
+                )
+        for df in (0.5, 1.0, 2.0, 3.0, 10.0):
+            for sz_tok, sz in [("none", None), ("16", (16,)), ("100", (100,))]:
+                rng = _step18_mk_rng(bg_name, 42)
+                _step18_emit_arr(
+                    lines,
+                    "chisquare",
+                    [bg_name, "42", repr(df), sz_tok],
+                    np.asarray(rng.chisquare(df, size=sz)),
+                )
+        for n_b, p_b in [
+            (0, 0.5), (10, 0.0), (10, 1.0), (10, 0.3), (10, 0.8),
+            (100, 0.1), (100, 0.5), (100, 0.8), (1000, 0.23), (1000, 0.77),
+        ]:
+            for sz_tok, sz in [("none", None), ("16", (16,)), ("100", (100,))]:
+                rng = _step18_mk_rng(bg_name, 42)
+                _step18_emit_arr(
+                    lines,
+                    "binomial",
+                    [bg_name, "42", str(n_b), repr(p_b), sz_tok],
+                    np.asarray(rng.binomial(n_b, p_b, size=sz)),
+                )
+        for lam in (0.0, 0.5, 3.5, 9.9, 10.0, 25.0, 1000.0):
+            for sz_tok, sz in [("none", None), ("16", (16,)), ("100", (100,))]:
+                rng = _step18_mk_rng(bg_name, 42)
+                _step18_emit_arr(
+                    lines,
+                    "poisson",
+                    [bg_name, "42", repr(lam), sz_tok],
+                    np.asarray(rng.poisson(lam, size=sz)),
+                )
+
+    # 9. Exact NumPy 2.5.5 error strings (~35 cases)
+    r_err = np.random.default_rng(42)
+    err_cases = [
+        ("ss_neg", lambda: np.random.SeedSequence(-1)),
+        ("ss_pool3", lambda: np.random.SeedSequence(42, pool_size=3)),
+        ("ss_spawn_neg", lambda: np.random.SeedSequence(42).spawn(-1)),
+        ("ss_dtype", lambda: np.random.SeedSequence(42).generate_state(4, dtype=np.int32)),
+        ("ss_neg_n", lambda: np.random.SeedSequence(42).generate_state(-1)),
+        ("ph_seed_key", lambda: np.random.Philox(42, key=[1, 2])),
+        ("ph_key_len", lambda: np.random.Philox(key=[1])),
+        ("ph_ctr_len", lambda: np.random.Philox(42, counter=[1, 2])),
+        ("rand_f16", lambda: r_err.random(4, dtype=np.float16)),
+        ("norm_i64", lambda: r_err.standard_normal(4, dtype=np.int64)),
+        ("int_f64", lambda: r_err.integers(0, 10, 4, dtype=np.float64)),
+        ("out_dtype", lambda: r_err.random(out=np.empty((2, 2), dtype=np.float32))),
+        ("out_size", lambda: r_err.random(size=(2, 3), out=np.empty((2, 2)))),
+        ("out_strided", lambda: r_err.random(out=np.empty((4, 4))[::2, ::2])),
+        ("sg_out_f", lambda: r_err.standard_gamma(1.0, out=np.empty((2, 2), order="F"))),
+        ("pm_out_sh", lambda: r_err.permuted(np.zeros((2, 2)), out=np.zeros((2, 3)))),
+        ("pm_out_cast", lambda: r_err.permuted(np.zeros((2, 2)), out=np.zeros((2, 2), dtype=np.float32))),
+        ("unif_neg", lambda: r_err.uniform(5.0, 2.0)),
+        ("unif_ovf", lambda: r_err.uniform(-1e308, 1e308)),
+        ("norm_sc", lambda: r_err.normal(0.0, -1.0)),
+        ("exp_sc", lambda: r_err.exponential(-1.0)),
+        ("sg_neg", lambda: r_err.standard_gamma(-1.0)),
+        ("gam_sh", lambda: r_err.gamma(-1.0, -2.0)),
+        ("gam_sc", lambda: r_err.gamma(1.0, -2.0)),
+        ("beta_a", lambda: r_err.beta(0.0, 1.0)),
+        ("beta_b", lambda: r_err.beta(1.0, 0.0)),
+        ("chi_0", lambda: r_err.chisquare(0.0)),
+        ("bin_n", lambda: r_err.binomial(-1, 0.5)),
+        ("bin_p", lambda: r_err.binomial(10, 1.5)),
+        ("bin_cast", lambda: r_err.binomial(np.array([1.0, 2.0]), 0.5)),
+        ("pois_neg", lambda: r_err.poisson(-1.0)),
+        ("pois_nan", lambda: r_err.poisson(np.nan)),
+        ("pois_big", lambda: r_err.poisson(np.inf)),
+        ("int_hi0", lambda: r_err.integers(0)),
+        ("int_hiep", lambda: r_err.integers(-1, endpoint=True)),
+        ("int_lo_ge", lambda: r_err.integers(5, 5)),
+        ("int_lo_gt", lambda: r_err.integers(6, 5, endpoint=True)),
+        ("int_lo_oob", lambda: r_err.integers(-129, 0, dtype=np.int8)),
+        ("int_hi_oob", lambda: r_err.integers(0, 129, dtype=np.int8)),
+        ("ch_a0", lambda: r_err.choice(0, size=1)),
+        ("ch_emp", lambda: r_err.choice(np.empty(0, dtype=np.int64), size=1)),
+        ("ch_p2d", lambda: r_err.choice(4, p=np.zeros((2, 2)))),
+        ("ch_psz", lambda: r_err.choice(4, p=np.array([0.2, 0.3, 0.5]))),
+        ("ch_pnan", lambda: r_err.choice(2, p=np.array([np.nan, -1.0]))),
+        ("ch_pneg", lambda: r_err.choice(2, p=np.array([-0.5, 1.5]))),
+        ("ch_psum", lambda: r_err.choice(2, p=np.array([0.2, 0.3]))),
+        ("ch_norep", lambda: r_err.choice(3, size=4, replace=False)),
+        ("ch_nnz", lambda: r_err.choice(3, size=2, replace=False, p=np.array([0.0, 0.0, 1.0]))),
+        ("ch_ax", lambda: r_err.choice(np.arange(4), axis=2)),
+        ("shuf_0d", lambda: r_err.shuffle(np.array(5))),
+        ("shuf_ax", lambda: r_err.shuffle(np.arange(4), axis=2)),
+        ("pm_0d", lambda: r_err.permuted(np.array(5))),
+    ]
+    for tag, fn in err_cases:
+        _step18_emit_err(lines, tag, fn)
+
+    path = FIXTURE_DIR / "step18.txt"
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Step 19 — mojito.linalg (NumPy 2.5.5 numpy.linalg parity, ~2,650 cases)
+# ---------------------------------------------------------------------------
+
+
+def _step19_tol(dtype: np.dtype) -> tuple[float, float]:
+    dt = np.dtype(dtype)
+    if dt == np.float16:
+        return (2e-2, 2e-2)
+    if dt in (np.float32, np.complex64):
+        return (5e-4, 5e-5)
+    return (1e-10, 1e-11)
+
+
+def _step19_close_line(tag: str, arr: np.ndarray, tol: tuple[float, float] | None = None) -> str:
+    a = np.asarray(arr)
+    dt = a.dtype
+    rtol, atol = _step19_tol(dt) if tol is None else tol
+    c_arr = a if a.ndim == 0 else np.ascontiguousarray(a)
+    sh = "()" if c_arr.ndim == 0 else "(" + ",".join(str(x) for x in c_arr.shape) + ")"
+    return f"{tag}|{dt.name}|{sh}|{rtol:g}|{atol:g}|{c_arr.tobytes().hex()}"
+
+
+def _step19_emit_one(lines: list[str], op: str, args: list[str], arr: np.ndarray, tol: tuple[float, float] | None = None) -> None:
+    lines.append(f"case|{op}|" + "|".join(args))
+    lines.append(_step19_close_line("expect_close", arr, tol))
+
+
+def _step19_emit_err(lines: list[str], tag: str, fn) -> None:
+    try:
+        fn()
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        lines.append(f"case|linalg_err|{tag}")
+        lines.append(f"expect_error|{msg}")
+        return
+    raise AssertionError(f"step19 error case {tag!r} did not raise in NumPy 2.5.5")
+
+
+def _step19_well_cond(rng: np.random.Generator, shape: tuple[int, ...], dt) -> np.ndarray:
+    m, n = shape[-2], shape[-1]
+    batch = shape[:-2]
+    dtype = np.dtype(dt)
+    if dtype == np.bool_:
+        # Invertible bool matrix for square, else 0/1
+        if m == n:
+            eye = np.broadcast_to(np.eye(m, dtype=np.bool_), shape).copy()
+            if m >= 2:
+                eye[..., 0, 1] = True
+            return eye
+        return (rng.integers(0, 2, size=shape) != 0)
+    if np.issubdtype(dtype, np.integer):
+        lo = 0 if np.issubdtype(dtype, np.unsignedinteger) else -3
+        hi = 4
+        arr = rng.integers(lo, hi, size=shape, dtype=dtype)
+        if m == n and m > 0:
+            diag_add = min(m * 3 + 2, 20 if dtype == np.int8 else 40)
+            for i in range(m):
+                arr[..., i, i] = dtype.type(diag_add)
+        return arr
+    if np.issubdtype(dtype, np.complexfloating):
+        re = rng.standard_normal(shape)
+        im = rng.standard_normal(shape)
+        arr = (re + 1j * im).astype(dtype)
+        if m == n and m > 0:
+            arr = arr + (np.sqrt(m) + 1.5) * np.eye(m, dtype=dtype)
+        return arr.astype(dtype)
+    arr = rng.standard_normal(shape).astype(dtype)
+    if m == n and m > 0:
+        arr = arr + (np.sqrt(m) + 1.5) * np.eye(m, dtype=dtype)
+    return arr.astype(dtype)
+
+
+def _step19_spd(rng: np.random.Generator, shape: tuple[int, ...], dt) -> np.ndarray:
+    m = shape[-1]
+    dtype = np.dtype(dt)
+    if dtype == np.bool_:
+        return np.broadcast_to(np.eye(m, dtype=np.bool_), shape).copy()
+    if np.issubdtype(dtype, np.integer):
+        if m == 0:
+            return np.zeros(shape, dtype=dtype)
+        base = rng.integers(0, 2, size=shape, dtype=np.int64)
+        spd = base @ np.swapaxes(base, -1, -2) + (m + 2) * np.eye(m, dtype=np.int64)
+        return spd.astype(dtype)
+    if np.issubdtype(dtype, np.complexfloating):
+        if m == 0:
+            return np.zeros(shape, dtype=dtype)
+        g = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        hpd = (g @ np.swapaxes(g.conj(), -1, -2)) / max(m, 1) + (m * 0.5 + 1.5) * np.eye(m)
+        return hpd.astype(dtype)
+    if m == 0:
+        return np.zeros(shape, dtype=dtype)
+    g = rng.standard_normal(shape)
+    spd = (g @ np.swapaxes(g, -1, -2)) / max(m, 1) + (m * 0.5 + 1.5) * np.eye(m)
+    return spd.astype(dtype)
+
+
+def _step19_herm(rng: np.random.Generator, shape: tuple[int, ...], dt) -> np.ndarray:
+    m = shape[-1]
+    dtype = np.dtype(dt)
+    if m == 0:
+        return np.zeros(shape, dtype=dtype)
+    if dtype == np.bool_:
+        a = rng.integers(0, 2, size=shape) != 0
+        return a | np.swapaxes(a, -1, -2)
+    if np.issubdtype(dtype, np.integer):
+        lo = 0 if np.issubdtype(dtype, np.unsignedinteger) else -5
+        a = rng.integers(lo, 6, size=shape, dtype=np.int64)
+        return (a + np.swapaxes(a, -1, -2)).astype(dtype)
+    if np.issubdtype(dtype, np.complexfloating):
+        g = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        return (g + np.swapaxes(g.conj(), -1, -2)).astype(dtype)
+    g = rng.standard_normal(shape)
+    return (g + np.swapaxes(g, -1, -2)).astype(dtype)
+
+
+def _step19_canon_qr(q: np.ndarray, r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    k = min(q.shape[-1], r.shape[-2], r.shape[-1])
+    qc = np.array(q, copy=True)
+    rc = np.array(r, copy=True)
+    for i in range(k):
+        d = rc[..., i, i]
+        mag = np.abs(d)
+        # unit phase = d / |d| when |d| > 1e-9 else 1
+        phase = np.where(mag > 1e-9, d / np.where(mag > 1e-9, mag, 1.0), 1.0)
+        qc[..., :, i] *= phase[..., np.newaxis]
+        rc[..., i, :] *= np.conj(phase)[..., np.newaxis]
+    return qc, rc
+
+
+def _generate_step19() -> None:
+    warnings.filterwarnings("ignore")
+    lines = _header()
+    rng = np.random.default_rng(20260419)
+
+    lapack_dtypes = [
+        np.bool_,
+        np.int8,
+        np.int16,
+        np.int32,
+        np.int64,
+        np.uint8,
+        np.uint16,
+        np.uint32,
+        np.uint64,
+        np.float32,
+        np.float64,
+        np.complex64,
+        np.complex128,
+    ]
+    all_dtypes = lapack_dtypes + [np.float16]
+    float_dtypes = [np.float32, np.float64, np.complex64, np.complex128]
+
+    # ------------------------------------------------------------------
+    # 1. solve (~270 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for n in (1, 2, 4, 6):
+            a = _step19_well_cond(rng, (n, n), dt)
+            b1 = _step19_well_cond(rng, (n, 1), dt)[:, 0]
+            b2 = _step19_well_cond(rng, (n, 3), dt)
+            _step19_emit_one(lines, "solve", [_step17_token(a), _step17_token(b1)], np.linalg.solve(a, b1))
+            _step19_emit_one(lines, "solve", [_step17_token(a), _step17_token(b2)], np.linalg.solve(a, b2))
+    # Mixed dtype pairs
+    mixed_pairs = [
+        (np.int32, np.float32),
+        (np.float32, np.int32),
+        (np.float32, np.float64),
+        (np.float32, np.complex64),
+        (np.int64, np.complex64),
+        (np.bool_, np.float32),
+        (np.uint8, np.complex128),
+        (np.complex64, np.float64),
+        (np.int16, np.float64),
+        (np.complex128, np.float32),
+    ]
+    for dta, dtb in mixed_pairs:
+        for n in (2, 5):
+            a = _step19_well_cond(rng, (n, n), dta)
+            b1 = _step19_well_cond(rng, (n, 1), dtb)[:, 0]
+            b2 = _step19_well_cond(rng, (n, 2), dtb)
+            _step19_emit_one(lines, "solve", [_step17_token(a), _step17_token(b1)], np.linalg.solve(a, b1))
+            _step19_emit_one(lines, "solve", [_step17_token(a), _step17_token(b2)], np.linalg.solve(a, b2))
+    # Larger sizes, empty, F-order, batched & broadcast
+    for dt in float_dtypes:
+        for n in (0, 8, 17, 25):
+            a = _step19_well_cond(rng, (n, n), dt)
+            b1 = _step19_well_cond(rng, (n, 1), dt)[:, 0] if n > 0 else np.zeros((0,), dtype=dt)
+            b2 = _step19_well_cond(rng, (n, 3), dt) if n > 0 else np.zeros((0, 3), dtype=dt)
+            _step19_emit_one(lines, "solve", [_step17_token(a), _step17_token(b1)], np.linalg.solve(a, b1))
+            _step19_emit_one(lines, "solve", [_step17_token(a), _step17_token(b2)], np.linalg.solve(a, b2))
+        # F-order input
+        af = np.asfortranarray(_step19_well_cond(rng, (5, 5), dt))
+        bf = np.asfortranarray(_step19_well_cond(rng, (5, 3), dt))
+        _step19_emit_one(lines, "solve", [_step17_token(af), _step17_token(bf)], np.linalg.solve(af, bf))
+        # Batched + broadcast combinations
+        ab = _step19_well_cond(rng, (2, 3, 4, 4), dt)
+        for bsh in [(4,), (3, 4, 2), (2, 1, 4, 2), (2, 3, 4, 1), (1, 3, 4, 3)]:
+            bb = _step19_well_cond(rng, bsh if len(bsh) >= 2 else (4, 1), dt)
+            if len(bsh) == 1:
+                bb = bb[:, 0]
+            _step19_emit_one(lines, "solve", [_step17_token(ab), _step17_token(bb)], np.linalg.solve(ab, bb))
+        # Empty batch
+        ae = np.zeros((0, 3, 3), dtype=dt)
+        be = np.zeros((0, 3, 2), dtype=dt)
+        _step19_emit_one(lines, "solve", [_step17_token(ae), _step17_token(be)], np.linalg.solve(ae, be))
+        # Broadcast a against batched b
+        a1 = _step19_well_cond(rng, (1, 4, 4), dt)
+        b3 = _step19_well_cond(rng, (3, 4, 2), dt)
+        _step19_emit_one(lines, "solve", [_step17_token(a1), _step17_token(b3)], np.linalg.solve(a1, b3))
+        # Larger multi-batch sizes
+        for sh in [(3, 5, 5), (2, 2, 6, 6), (4, 3, 3), (2, 1, 5, 5)]:
+            am = _step19_well_cond(rng, sh, dt)
+            bm = _step19_well_cond(rng, sh[:-1] + (2,), dt)
+            _step19_emit_one(lines, "solve", [_step17_token(am), _step17_token(bm)], np.linalg.solve(am, bm))
+
+    # ------------------------------------------------------------------
+    # 2. inv, matrix_power, tensorsolve, tensorinv (~250 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for n in (0, 1, 2, 4, 6):
+            a = _step19_well_cond(rng, (n, n), dt)
+            _step19_emit_one(lines, "inv", [_step17_token(a)], np.linalg.inv(a))
+    for dt in float_dtypes:
+        for n in (8, 17, 25):
+            a = _step19_well_cond(rng, (n, n), dt)
+            _step19_emit_one(lines, "inv", [_step17_token(a)], np.linalg.inv(a))
+        af = np.asfortranarray(_step19_well_cond(rng, (5, 5), dt))
+        _step19_emit_one(lines, "inv", [_step17_token(af)], np.linalg.inv(af))
+        for bsh in [(2, 4, 4), (2, 3, 3, 3), (0, 3, 3)]:
+            ab = _step19_well_cond(rng, bsh, dt)
+            _step19_emit_one(lines, "inv", [_step17_token(ab)], np.linalg.inv(ab))
+    # matrix_power across all 14 dtypes for n >= 0 and LAPACK dtypes for n < 0
+    for dt in all_dtypes:
+        a = _step19_well_cond(rng, (3, 3), dt)
+        if dt in (np.int8, np.uint8, np.float16):
+            pows = (0, 1, 2)
+        else:
+            pows = (0, 1, 2, 3, 5)
+        for p in pows:
+            _step19_emit_one(lines, "matrix_power", [_step17_token(a), str(p)], np.linalg.matrix_power(a, p))
+    for dt in float_dtypes:
+        a = _step19_well_cond(rng, (4, 4), dt) * (0.25 if dt in (np.float32, np.complex64) else 0.5)
+        a = a + np.eye(4, dtype=dt) * 1.5
+        for p in (-3, -2, -1, 0, 1, 2, 3, 5, 13):
+            _step19_emit_one(lines, "matrix_power", [_step17_token(a), str(p)], np.linalg.matrix_power(a, p))
+        ab = _step19_well_cond(rng, (2, 3, 3), dt)
+        for p in (-2, -1, 0, 3):
+            _step19_emit_one(lines, "matrix_power", [_step17_token(ab), str(p)], np.linalg.matrix_power(ab, p))
+        ae = np.zeros((0, 0), dtype=dt)
+        for p in (-1, 0, 2):
+            _step19_emit_one(lines, "matrix_power", [_step17_token(ae), str(p)], np.linalg.matrix_power(ae, p))
+    # tensorsolve & tensorinv
+    for dt in (np.float64, np.float32, np.complex128, np.complex64, np.int32):
+        # (2, 2, 4) with b (2, 2)
+        a_ts = _step19_well_cond(rng, (4, 4), dt).reshape((2, 2, 4))
+        b_ts = _step19_well_cond(rng, (2, 2), dt)
+        _step19_emit_one(lines, "tensorsolve", [_step17_token(a_ts), _step17_token(b_ts), "none"], np.linalg.tensorsolve(a_ts, b_ts))
+        # (2, 3, 6) with b (2, 3)
+        a_ts2 = _step19_well_cond(rng, (6, 6), dt).reshape((2, 3, 6))
+        b_ts2 = _step19_well_cond(rng, (2, 3), dt)
+        _step19_emit_one(lines, "tensorsolve", [_step17_token(a_ts2), _step17_token(b_ts2), "none"], np.linalg.tensorsolve(a_ts2, b_ts2))
+        # Explicit axes permutation
+        a_ts3 = np.moveaxis(_step19_well_cond(rng, (4, 4), dt).reshape((2, 2, 2, 2)), (2, 3), (0, 2)).copy()
+        b_ts3 = _step19_well_cond(rng, (2, 2), dt)
+        _step19_emit_one(lines, "tensorsolve", [_step17_token(a_ts3), _step17_token(b_ts3), "0,2"], np.linalg.tensorsolve(a_ts3, b_ts3, axes=(0, 2)))
+        # tensorinv for ind=1, 2, 3
+        a_ti1 = _step19_well_cond(rng, (4, 4), dt).reshape((4, 2, 2))
+        _step19_emit_one(lines, "tensorinv", [_step17_token(a_ti1), "1"], np.linalg.tensorinv(a_ti1, ind=1))
+        a_ti2 = _step19_well_cond(rng, (6, 6), dt).reshape((2, 3, 6))
+        _step19_emit_one(lines, "tensorinv", [_step17_token(a_ti2), "2"], np.linalg.tensorinv(a_ti2, ind=2))
+        a_ti3 = _step19_well_cond(rng, (8, 8), dt).reshape((2, 2, 2, 4, 2))
+        _step19_emit_one(lines, "tensorinv", [_step17_token(a_ti3), "3"], np.linalg.tensorinv(a_ti3, ind=3))
+
+    # ------------------------------------------------------------------
+    # 3. det & slogdet (~210 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for n in (0, 1, 2, 4, 6):
+            a = _step19_well_cond(rng, (n, n), dt)
+            _step19_emit_one(lines, "det", [_step17_token(a)], np.asarray(np.linalg.det(a)))
+            s, ld = np.linalg.slogdet(a)
+            lines.append(f"case|slogdet|{_step17_token(a)}")
+            lines.append(_step19_close_line("expect_close_1", np.asarray(s)))
+            lines.append(_step19_close_line("expect_close_2", np.asarray(ld)))
+    for dt in float_dtypes:
+        for n in (8, 17, 25):
+            a = _step19_well_cond(rng, (n, n), dt) * 0.4
+            _step19_emit_one(lines, "det", [_step17_token(a)], np.asarray(np.linalg.det(a)))
+            s, ld = np.linalg.slogdet(a)
+            lines.append(f"case|slogdet|{_step17_token(a)}")
+            lines.append(_step19_close_line("expect_close_1", np.asarray(s)))
+            lines.append(_step19_close_line("expect_close_2", np.asarray(ld)))
+        # Singular, negative det, large-scale overflow, tiny-scale, batched
+        sing = np.zeros((4, 4), dtype=dt)
+        sing[0, 0] = 2.0
+        _step19_emit_one(lines, "det", [_step17_token(sing)], np.asarray(np.linalg.det(sing)))
+        s, ld = np.linalg.slogdet(sing)
+        lines.append(f"case|slogdet|{_step17_token(sing)}")
+        lines.append(_step19_close_line("expect_close_1", np.asarray(s)))
+        lines.append(_step19_close_line("expect_close_2", np.asarray(ld)))
+        neg_a = np.diag(np.array([-2.0, 3.0, 1.5, 0.5], dtype=dt))
+        _step19_emit_one(lines, "det", [_step17_token(neg_a)], np.asarray(np.linalg.det(neg_a)))
+        s, ld = np.linalg.slogdet(neg_a)
+        lines.append(f"case|slogdet|{_step17_token(neg_a)}")
+        lines.append(_step19_close_line("expect_close_1", np.asarray(s)))
+        lines.append(_step19_close_line("expect_close_2", np.asarray(ld)))
+        huge = np.eye(16, dtype=dt) * (1e3 if dt in (np.float32, np.complex64) else 1e30)
+        s, ld = np.linalg.slogdet(huge)
+        lines.append(f"case|slogdet|{_step17_token(huge)}")
+        lines.append(_step19_close_line("expect_close_1", np.asarray(s)))
+        lines.append(_step19_close_line("expect_close_2", np.asarray(ld)))
+        tiny = np.eye(16, dtype=dt) * (1e-3 if dt in (np.float32, np.complex64) else 1e-30)
+        s, ld = np.linalg.slogdet(tiny)
+        lines.append(f"case|slogdet|{_step17_token(tiny)}")
+        lines.append(_step19_close_line("expect_close_1", np.asarray(s)))
+        lines.append(_step19_close_line("expect_close_2", np.asarray(ld)))
+        for bsh in [(2, 3, 4, 4), (3, 5, 5), (0, 3, 3)]:
+            ab = _step19_well_cond(rng, bsh, dt)
+            _step19_emit_one(lines, "det", [_step17_token(ab)], np.asarray(np.linalg.det(ab)))
+            s, ld = np.linalg.slogdet(ab)
+            lines.append(f"case|slogdet|{_step17_token(ab)}")
+            lines.append(_step19_close_line("expect_close_1", np.asarray(s)))
+            lines.append(_step19_close_line("expect_close_2", np.asarray(ld)))
+
+    # ------------------------------------------------------------------
+    # 4. cholesky (upper=False/True, ~170 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for n in (0, 1, 2, 4, 6):
+            a = _step19_spd(rng, (n, n), dt)
+            for up in (False, True):
+                _step19_emit_one(
+                    lines,
+                    "cholesky",
+                    [_step17_token(a), "1" if up else "0"],
+                    np.linalg.cholesky(a, upper=up),
+                )
+    for dt in float_dtypes:
+        for n in (8, 17, 25):
+            a = _step19_spd(rng, (n, n), dt)
+            for up in (False, True):
+                _step19_emit_one(
+                    lines,
+                    "cholesky",
+                    [_step17_token(a), "1" if up else "0"],
+                    np.linalg.cholesky(a, upper=up),
+                )
+        # Ignored opposite triangle NaN + nonzero diag imag
+        a_ig = _step19_spd(rng, (4, 4), dt)
+        a_ig_lo = a_ig.copy()
+        a_ig_lo[0, 3] = np.nan
+        if np.issubdtype(np.dtype(dt), np.complexfloating):
+            a_ig_lo[1, 1] += 7.0j
+        _step19_emit_one(lines, "cholesky", [_step17_token(a_ig_lo), "0"], np.linalg.cholesky(a_ig_lo, upper=False))
+        a_ig_up = a_ig.copy()
+        a_ig_up[3, 0] = np.nan
+        if np.issubdtype(np.dtype(dt), np.complexfloating):
+            a_ig_up[2, 2] -= 5.0j
+        _step19_emit_one(lines, "cholesky", [_step17_token(a_ig_up), "1"], np.linalg.cholesky(a_ig_up, upper=True))
+        # Batched
+        ab = _step19_spd(rng, (2, 3, 4, 4), dt)
+        _step19_emit_one(lines, "cholesky", [_step17_token(ab), "0"], np.linalg.cholesky(ab, upper=False))
+        _step19_emit_one(lines, "cholesky", [_step17_token(ab), "1"], np.linalg.cholesky(ab, upper=True))
+
+    # ------------------------------------------------------------------
+    # 5. qr (reduced, complete, r, raw, ~230 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for sh in [(4, 4), (6, 3), (3, 6)]:
+            a = _step19_well_cond(rng, sh, dt)
+            for mode in ("reduced", "complete"):
+                q, r = np.linalg.qr(a, mode=mode)
+                qc, rc = _step19_canon_qr(q, r)
+                lines.append(f"case|qr|{_step17_token(a)}|{mode}")
+                lines.append(_step19_close_line("expect_close_1", qc))
+                lines.append(_step19_close_line("expect_close_2", rc))
+            r_only = np.linalg.qr(a, mode="r")
+            _, rc_only = _step19_canon_qr(np.eye(r_only.shape[-2], dtype=r_only.dtype), r_only)
+            _step19_emit_one(lines, "qr_r", [_step17_token(a)], rc_only)
+    for dt in float_dtypes:
+        for sh in [(0, 0), (3, 0), (0, 3), (1, 1), (9, 4), (4, 9), (17, 5), (5, 17), (21, 21), (25, 12)]:
+            a = _step19_well_cond(rng, sh, dt)
+            for mode in ("reduced", "complete"):
+                q, r = np.linalg.qr(a, mode=mode)
+                qc, rc = _step19_canon_qr(q, r)
+                lines.append(f"case|qr|{_step17_token(a)}|{mode}")
+                lines.append(_step19_close_line("expect_close_1", qc))
+                lines.append(_step19_close_line("expect_close_2", rc))
+            r_only = np.linalg.qr(a, mode="r")
+            _, rc_only = _step19_canon_qr(np.eye(r_only.shape[-2], dtype=r_only.dtype), r_only)
+            _step19_emit_one(lines, "qr_r", [_step17_token(a)], rc_only)
+            if sh[0] > 0 and sh[1] > 0 and max(sh) <= 17:
+                h, tau = np.linalg.qr(a, mode="raw")
+                lines.append(f"case|qr_raw|{_step17_token(a)}")
+                lines.append(_step19_close_line("expect_close_1", h))
+                lines.append(_step19_close_line("expect_close_2", tau))
+        # Rank-deficient + batched
+        rd = _step19_well_cond(rng, (6, 2), dt) @ _step19_well_cond(rng, (2, 5), dt)
+        q, r = np.linalg.qr(rd, mode="reduced")
+        lines.append(f"case|qr_prop|{_step17_token(rd)}|reduced")
+        lines.append(_step19_close_line("expect_close_1", q))
+        lines.append(_step19_close_line("expect_close_2", r))
+        ab = _step19_well_cond(rng, (2, 5, 3), dt)
+        q, r = np.linalg.qr(ab, mode="reduced")
+        qc, rc = _step19_canon_qr(q, r)
+        lines.append(f"case|qr|{_step17_token(ab)}|reduced")
+        lines.append(_step19_close_line("expect_close_1", qc))
+        lines.append(_step19_close_line("expect_close_2", rc))
+        q, r = np.linalg.qr(ab, mode="complete")
+        qc, rc = _step19_canon_qr(q, r)
+        lines.append(f"case|qr|{_step17_token(ab)}|complete")
+        lines.append(_step19_close_line("expect_close_1", qc))
+        lines.append(_step19_close_line("expect_close_2", rc))
+
+    # ------------------------------------------------------------------
+    # 6. svd & svdvals (~250 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for sh in [(4, 4), (6, 3), (3, 6)]:
+            a = _step19_well_cond(rng, sh, dt)
+            for fm in (True, False):
+                u, s, vh = np.linalg.svd(a, full_matrices=fm)
+                lines.append(f"case|svd|{_step17_token(a)}|{1 if fm else 0}|0")
+                lines.append(_step19_close_line("expect_close", s))
+                lines.append(f"expect_u_shape|({','.join(str(x) for x in u.shape)})")
+                lines.append(f"expect_vh_shape|({','.join(str(x) for x in vh.shape)})")
+                lines.append(f"expect_uv_dtype|{u.dtype.name}")
+            _step19_emit_one(lines, "svdvals", [_step17_token(a), "0"], np.linalg.svdvals(a))
+    for dt in float_dtypes:
+        for sh in [(0, 0), (3, 0), (0, 3), (1, 1), (2, 2), (5, 5), (12, 4), (4, 12), (20, 20), (24, 10), (10, 24)]:
+            a = _step19_well_cond(rng, sh, dt)
+            for fm in (True, False):
+                u, s, vh = np.linalg.svd(a, full_matrices=fm)
+                lines.append(f"case|svd|{_step17_token(a)}|{1 if fm else 0}|0")
+                lines.append(_step19_close_line("expect_close", s))
+                lines.append(f"expect_u_shape|({','.join(str(x) for x in u.shape)})")
+                lines.append(f"expect_vh_shape|({','.join(str(x) for x in vh.shape)})")
+                lines.append(f"expect_uv_dtype|{u.dtype.name}")
+            _step19_emit_one(lines, "svdvals", [_step17_token(a), "0"], np.linalg.svdvals(a))
+        # Rank-deficient, zero, hermitian=True, batched
+        rd = _step19_well_cond(rng, (8, 3), dt) @ _step19_well_cond(rng, (3, 7), dt)
+        u, s, vh = np.linalg.svd(rd, full_matrices=False)
+        lines.append(f"case|svd|{_step17_token(rd)}|0|0")
+        lines.append(_step19_close_line("expect_close", s))
+        lines.append(f"expect_u_shape|({','.join(str(x) for x in u.shape)})")
+        lines.append(f"expect_vh_shape|({','.join(str(x) for x in vh.shape)})")
+        lines.append(f"expect_uv_dtype|{u.dtype.name}")
+        z = np.zeros((5, 5), dtype=dt)
+        u, s, vh = np.linalg.svd(z, full_matrices=True)
+        lines.append(f"case|svd|{_step17_token(z)}|1|0")
+        lines.append(_step19_close_line("expect_close", s))
+        lines.append(f"expect_u_shape|(5,5)")
+        lines.append(f"expect_vh_shape|(5,5)")
+        lines.append(f"expect_uv_dtype|{u.dtype.name}")
+        hm = _step19_herm(rng, (8, 8), dt)
+        u, s, vh = np.linalg.svd(hm, full_matrices=True, hermitian=True)
+        lines.append(f"case|svd|{_step17_token(hm)}|1|1")
+        lines.append(_step19_close_line("expect_close", s))
+        lines.append(f"expect_u_shape|(8,8)")
+        lines.append(f"expect_vh_shape|(8,8)")
+        lines.append(f"expect_uv_dtype|{u.dtype.name}")
+        _step19_emit_one(lines, "svdvals", [_step17_token(hm), "1"], np.linalg.svdvals(hm))
+        ab = _step19_well_cond(rng, (2, 3, 5, 4), dt)
+        u, s, vh = np.linalg.svd(ab, full_matrices=False)
+        lines.append(f"case|svd|{_step17_token(ab)}|0|0")
+        lines.append(_step19_close_line("expect_close", s))
+        lines.append(f"expect_u_shape|({','.join(str(x) for x in u.shape)})")
+        lines.append(f"expect_vh_shape|({','.join(str(x) for x in vh.shape)})")
+        lines.append(f"expect_uv_dtype|{u.dtype.name}")
+        _step19_emit_one(lines, "svdvals", [_step17_token(ab), "0"], np.linalg.svdvals(ab))
+
+    # ------------------------------------------------------------------
+    # 7. eigh & eigvalsh (UPLO='L'/'U', ~190 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for n in (0, 1, 2, 5):
+            h = _step19_herm(rng, (n, n), dt)
+            for uplo in ("L", "U"):
+                w, v = np.linalg.eigh(h, UPLO=uplo)
+                lines.append(f"case|eigh|{_step17_token(h)}|{uplo}")
+                lines.append(_step19_close_line("expect_close", w))
+                lines.append(f"expect_v_dtype|{v.dtype.name}")
+                _step19_emit_one(lines, "eigvalsh", [_step17_token(h), uplo], np.linalg.eigvalsh(h, UPLO=uplo))
+    for dt in float_dtypes:
+        for n in (8, 16, 24):
+            h = _step19_herm(rng, (n, n), dt)
+            for uplo in ("L", "U"):
+                w, v = np.linalg.eigh(h, UPLO=uplo)
+                lines.append(f"case|eigh|{_step17_token(h)}|{uplo}")
+                lines.append(_step19_close_line("expect_close", w))
+                lines.append(f"expect_v_dtype|{v.dtype.name}")
+                _step19_emit_one(lines, "eigvalsh", [_step17_token(h), uplo], np.linalg.eigvalsh(h, UPLO=uplo))
+        # Repeated eigenvalues, ignored opposite triangle NaN, batched
+        rep = np.diag(np.array([4.0, 1.0, 4.0, 1.0, 1.0, -2.0], dtype=dt))
+        w, v = np.linalg.eigh(rep, UPLO="L")
+        lines.append(f"case|eigh|{_step17_token(rep)}|L")
+        lines.append(_step19_close_line("expect_close", w))
+        lines.append(f"expect_v_dtype|{v.dtype.name}")
+        h_ig = _step19_herm(rng, (4, 4), dt)
+        h_ig[0, 3] = np.nan
+        _step19_emit_one(lines, "eigvalsh", [_step17_token(h_ig), "L"], np.linalg.eigvalsh(h_ig, UPLO="L"))
+        hb = _step19_herm(rng, (2, 3, 4, 4), dt)
+        w, v = np.linalg.eigh(hb, UPLO="L")
+        lines.append(f"case|eigh|{_step17_token(hb)}|L")
+        lines.append(_step19_close_line("expect_close", w))
+        lines.append(f"expect_v_dtype|{v.dtype.name}")
+        _step19_emit_one(lines, "eigvalsh", [_step17_token(hb), "U"], np.linalg.eigvalsh(hb, UPLO="U"))
+
+    # ------------------------------------------------------------------
+    # 8. eig & eigvals (~190 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for n in (0, 1, 2, 4, 6):
+            a = _step19_well_cond(rng, (n, n), dt)
+            w, v = np.linalg.eig(a)
+            w_c = w.astype(np.complex64 if dt in (np.float32, np.complex64) else np.complex128)
+            lines.append(f"case|eig|{_step17_token(a)}")
+            lines.append(_step19_close_line("expect_close", w_c))
+            lines.append(f"expect_v_dtype|{w_c.dtype.name}")
+            lines.append(f"case|eigvals|{_step17_token(a)}")
+            lines.append(_step19_close_line("expect_close", w_c))
+    for dt in float_dtypes:
+        for n in (8, 16, 24):
+            a = _step19_well_cond(rng, (n, n), dt)
+            w, v = np.linalg.eig(a)
+            w_c = w.astype(np.complex64 if dt in (np.float32, np.complex64) else np.complex128)
+            lines.append(f"case|eig|{_step17_token(a)}")
+            lines.append(_step19_close_line("expect_close", w_c))
+            lines.append(f"expect_v_dtype|{w_c.dtype.name}")
+            lines.append(f"case|eigvals|{_step17_token(a)}")
+            lines.append(_step19_close_line("expect_close", w_c))
+        # Special structures: rotation, cyclic permutation, upper triangular, companion, batched
+        rot = np.array([[0.0, -2.0], [2.0, 0.0]], dtype=dt)
+        w, _ = np.linalg.eig(rot)
+        w_c = w.astype(np.complex64 if dt in (np.float32, np.complex64) else np.complex128)
+        lines.append(f"case|eig|{_step17_token(rot)}")
+        lines.append(_step19_close_line("expect_close", w_c))
+        lines.append(f"expect_v_dtype|{w_c.dtype.name}")
+        cyc = np.roll(np.eye(6, dtype=dt), 1, axis=1)
+        w, _ = np.linalg.eig(cyc)
+        w_c = w.astype(np.complex64 if dt in (np.float32, np.complex64) else np.complex128)
+        lines.append(f"case|eig|{_step17_token(cyc)}")
+        lines.append(_step19_close_line("expect_close", w_c))
+        lines.append(f"expect_v_dtype|{w_c.dtype.name}")
+        tri = np.triu(_step19_well_cond(rng, (5, 5), dt))
+        w, _ = np.linalg.eig(tri)
+        w_c = w.astype(np.complex64 if dt in (np.float32, np.complex64) else np.complex128)
+        lines.append(f"case|eig|{_step17_token(tri)}")
+        lines.append(_step19_close_line("expect_close", w_c))
+        lines.append(f"expect_v_dtype|{w_c.dtype.name}")
+        ab = _step19_well_cond(rng, (2, 4, 4), dt)
+        w, _ = np.linalg.eig(ab)
+        w_c = w.astype(np.complex64 if dt in (np.float32, np.complex64) else np.complex128)
+        lines.append(f"case|eig|{_step17_token(ab)}")
+        lines.append(_step19_close_line("expect_close", w_c))
+        lines.append(f"expect_v_dtype|{w_c.dtype.name}")
+        lines.append(f"case|eigvals|{_step17_token(ab)}")
+        lines.append(_step19_close_line("expect_close", w_c))
+
+    # ------------------------------------------------------------------
+    # 9. lstsq, pinv, matrix_rank, cond (~350 cases)
+    # ------------------------------------------------------------------
+    for dt in lapack_dtypes:
+        for a_sh, b_sh in [((6, 3), (6,)), ((6, 3), (6, 2)), ((3, 6), (3,)), ((4, 4), (4,))]:
+            a = _step19_well_cond(rng, a_sh, dt)
+            b = _step19_well_cond(rng, b_sh if len(b_sh) == 2 else (b_sh[0], 1), dt)
+            if len(b_sh) == 1:
+                b = b[:, 0]
+            x, res, rk, s = np.linalg.lstsq(a, b, rcond=None)
+            lines.append(f"case|lstsq|{_step17_token(a)}|{_step17_token(b)}|none")
+            lines.append(_step19_close_line("expect_close_1", x))
+            lines.append(_step19_close_line("expect_close_2", res))
+            lines.append(f"expect_rank|{int(rk)}")
+            lines.append(_step19_close_line("expect_close_3", s))
+    for dt in float_dtypes:
+        # Empty, rank-deficient, explicit rcond (-1, 0.2)
+        for a_sh, b_sh in [((0, 0), (0,)), ((0, 3), (0,)), ((3, 0), (3,)), ((3, 0), (3, 2)), ((3, 2), (3, 0))]:
+            a = np.ones(a_sh, dtype=dt)
+            b = np.ones(b_sh, dtype=dt)
+            x, res, rk, s = np.linalg.lstsq(a, b, rcond=None)
+            lines.append(f"case|lstsq|{_step17_token(a)}|{_step17_token(b)}|none")
+            lines.append(_step19_close_line("expect_close_1", x))
+            lines.append(_step19_close_line("expect_close_2", res))
+            lines.append(f"expect_rank|{int(rk)}")
+            lines.append(_step19_close_line("expect_close_3", s))
+        rd = _step19_well_cond(rng, (7, 2), dt) @ _step19_well_cond(rng, (2, 4), dt)
+        br = _step19_well_cond(rng, (7, 2), dt)
+        for rc_tok, rc_val in [("none", None), ("0.1", 0.1)]:
+            x, res, rk, s = np.linalg.lstsq(rd, br, rcond=rc_val)
+            lines.append(f"case|lstsq|{_step17_token(rd)}|{_step17_token(br)}|{rc_tok}")
+            lines.append(_step19_close_line("expect_close_1", x))
+            lines.append(_step19_close_line("expect_close_2", res))
+            lines.append(f"expect_rank|{int(rk)}")
+            lines.append(_step19_close_line("expect_close_3", s))
+        wc_ls = _step19_well_cond(rng, (7, 4), dt)
+        x, res, rk, s = np.linalg.lstsq(wc_ls, br, rcond=-1.0)
+        lines.append(f"case|lstsq|{_step17_token(wc_ls)}|{_step17_token(br)}|-1.0")
+        lines.append(_step19_close_line("expect_close_1", x))
+        lines.append(_step19_close_line("expect_close_2", res))
+        lines.append(f"expect_rank|{int(rk)}")
+        lines.append(_step19_close_line("expect_close_3", s))
+    # pinv
+    for dt in lapack_dtypes:
+        for sh in [(4, 4), (6, 3), (3, 6)]:
+            a = _step19_well_cond(rng, sh, dt)
+            _step19_emit_one(lines, "pinv", [_step17_token(a), "default", "0"], np.linalg.pinv(a))
+    for dt in all_dtypes:
+        for sh in [(0, 3), (3, 0), (0, 0)]:
+            a = np.zeros(sh, dtype=dt)
+            _step19_emit_one(lines, "pinv", [_step17_token(a), "default", "0"], np.linalg.pinv(a))
+    for dt in float_dtypes:
+        hm = _step19_herm(rng, (6, 6), dt)
+        _step19_emit_one(lines, "pinv", [_step17_token(hm), "default", "1"], np.linalg.pinv(hm, hermitian=True))
+        d_mat = np.diag(np.array([1.0, 1e-3, 1e-8], dtype=dt))
+        _step19_emit_one(lines, "pinv", [_step17_token(d_mat), "rtol_auto", "0"], np.linalg.pinv(d_mat, rtol=None))
+        _step19_emit_one(lines, "pinv", [_step17_token(d_mat), "rcond:1e-2", "0"], np.linalg.pinv(d_mat, rcond=1e-2))
+        _step19_emit_one(lines, "pinv", [_step17_token(d_mat), "rtol:1e-4", "0"], np.linalg.pinv(d_mat, rtol=1e-4))
+        ab = _step19_well_cond(rng, (2, 5, 3), dt)
+        _step19_emit_one(lines, "pinv", [_step17_token(ab), "default", "0"], np.linalg.pinv(ab))
+        rc_arr = np.array([1e-2, 1e-5], dtype=np.float64)
+        ds = np.stack([d_mat, d_mat])
+        _step19_emit_one(lines, "pinv_arr", [_step17_token(ds), _step17_token(rc_arr), "rcond"], np.linalg.pinv(ds, rcond=rc_arr))
+        _step19_emit_one(lines, "pinv_arr", [_step17_token(ds), _step17_token(rc_arr), "rtol"], np.linalg.pinv(ds, rtol=rc_arr))
+    # matrix_rank
+    for dt in all_dtypes:
+        s0 = np.asarray(0, dtype=dt)
+        s1 = np.asarray(1, dtype=dt)
+        v0 = np.zeros((4,), dtype=dt)
+        v1 = np.array([0, 1, 0, 0], dtype=dt)
+        for arr in (s0, s1, v0, v1):
+            _step19_emit_one(lines, "matrix_rank", [_step17_token(arr), "default", "0"], np.asarray(np.linalg.matrix_rank(arr), dtype=np.int64))
+    for dt in lapack_dtypes:
+        a = _step19_well_cond(rng, (4, 4), dt)
+        _step19_emit_one(lines, "matrix_rank", [_step17_token(a), "default", "0"], np.asarray(np.linalg.matrix_rank(a), dtype=np.int64))
+    for dt in float_dtypes:
+        for sh in [(0, 3), (3, 0), (2, 0, 3), (2, 4, 3)]:
+            a = _step19_well_cond(rng, sh, dt) if 0 not in sh else np.zeros(sh, dtype=dt)
+            _step19_emit_one(lines, "matrix_rank", [_step17_token(a), "default", "0"], np.asarray(np.linalg.matrix_rank(a), dtype=np.int64))
+        d_mat = np.diag(np.array([1.0, 1e-3, 1e-8], dtype=dt))
+        _step19_emit_one(lines, "matrix_rank", [_step17_token(d_mat), "default", "0"], np.asarray(np.linalg.matrix_rank(d_mat), dtype=np.int64))
+        _step19_emit_one(lines, "matrix_rank", [_step17_token(d_mat), "tol:1e-2", "0"], np.asarray(np.linalg.matrix_rank(d_mat, tol=1e-2), dtype=np.int64))
+        _step19_emit_one(lines, "matrix_rank", [_step17_token(d_mat), "rtol:1e-4", "0"], np.asarray(np.linalg.matrix_rank(d_mat, rtol=1e-4), dtype=np.int64))
+        hm = _step19_herm(rng, (5, 5), dt)
+        _step19_emit_one(lines, "matrix_rank", [_step17_token(hm), "default", "1"], np.asarray(np.linalg.matrix_rank(hm, hermitian=True), dtype=np.int64))
+        ds = np.stack([d_mat, d_mat])
+        t_arr = np.array([1e-2, 1e-5], dtype=np.float64)
+        _step19_emit_one(lines, "matrix_rank_arr", [_step17_token(ds), _step17_token(t_arr), "tol"], np.asarray(np.linalg.matrix_rank(ds, tol=t_arr), dtype=np.int64))
+        _step19_emit_one(lines, "matrix_rank_arr", [_step17_token(ds), _step17_token(t_arr), "rtol"], np.asarray(np.linalg.matrix_rank(ds, rtol=t_arr), dtype=np.int64))
+    # cond across all 9 p values
+    cond_ps = [
+        ("none", None),
+        ("i:2", 2),
+        ("i:-2", -2),
+        ("i:1", 1),
+        ("i:-1", -1),
+        ("f:inf", np.inf),
+        ("f:-inf", -np.inf),
+        ("s:fro", "fro"),
+        ("s:nuc", "nuc"),
+    ]
+    for dt in float_dtypes:
+        a_sq = _step19_well_cond(rng, (4, 4), dt)
+        a_rect = _step19_well_cond(rng, (5, 3), dt)
+        a_sing = np.zeros((3, 3), dtype=dt)
+        a_nan = a_sq.copy()
+        a_nan[0, 1] = np.nan
+        a_bat = _step19_well_cond(rng, (2, 3, 3), dt)
+        for p_tok, p_val in cond_ps:
+            _step19_emit_one(lines, "cond", [_step17_token(a_sq), p_tok], np.asarray(np.linalg.cond(a_sq, p=p_val)))
+            _step19_emit_one(lines, "cond", [_step17_token(a_sing), p_tok], np.asarray(np.linalg.cond(a_sing, p=p_val)))
+            _step19_emit_one(lines, "cond", [_step17_token(a_nan), p_tok], np.asarray(np.linalg.cond(a_nan, p=p_val)))
+            _step19_emit_one(lines, "cond", [_step17_token(a_bat), p_tok], np.asarray(np.linalg.cond(a_bat, p=p_val)))
+            if p_val in (None, 2, -2):
+                _step19_emit_one(lines, "cond", [_step17_token(a_rect), p_tok], np.asarray(np.linalg.cond(a_rect, p=p_val)))
+    for dt in (np.int32, np.int64, np.bool_):
+        a_sq = _step19_well_cond(rng, (3, 3), dt)
+        for p_tok, p_val in [("none", None), ("i:1", 1), ("s:fro", "fro")]:
+            _step19_emit_one(lines, "cond", [_step17_token(a_sq), p_tok], np.asarray(np.linalg.cond(a_sq, p=p_val)))
+
+    # ------------------------------------------------------------------
+    # 10. norm, vector_norm, matrix_norm (~370 cases)
+    # ------------------------------------------------------------------
+    vec_ords = [("none", None), ("i:0", 0), ("i:1", 1), ("i:-1", -1), ("i:2", 2), ("i:-2", -2), ("f:0.5", 0.5), ("f:3.0", 3.0), ("f:inf", np.inf), ("f:-inf", -np.inf)]
+    mat_ords = [("none", None), ("s:fro", "fro"), ("s:f", "f"), ("s:nuc", "nuc"), ("i:1", 1), ("i:-1", -1), ("i:2", 2), ("i:-2", -2), ("f:inf", np.inf), ("f:-inf", -np.inf)]
+    for dt in all_dtypes:
+        v = _step19_well_cond(rng, (5, 1), dt)[:, 0]
+        if dt == np.bool_:
+            v = np.array([True, False, True, True, False], dtype=np.bool_)
+        elif np.issubdtype(np.dtype(dt), np.integer):
+            v = np.array([1, 2, 3, 4, 2], dtype=dt)
+        for o_tok, o_val in [("none", None), ("i:1", 1), ("i:2", 2), ("f:inf", np.inf), ("i:0", 0)]:
+            _step19_emit_one(lines, "norm", [_step17_token(v), o_tok, "none", "0"], np.asarray(np.linalg.norm(v, ord=o_val)))
+        m2 = _step19_well_cond(rng, (3, 4), dt)
+        for o_tok, o_val in [("none", None), ("s:fro", "fro"), ("i:1", 1), ("f:inf", np.inf)]:
+            _step19_emit_one(lines, "norm", [_step17_token(m2), o_tok, "none", "0"], np.asarray(np.linalg.norm(m2, ord=o_val)))
+    for dt in float_dtypes:
+        v = _step19_well_cond(rng, (6, 1), dt)[:, 0]
+        for o_tok, o_val in vec_ords:
+            for kd in (False, True):
+                _step19_emit_one(lines, "norm", [_step17_token(v), o_tok, "none", "1" if kd else "0"], np.asarray(np.linalg.norm(v, ord=o_val, keepdims=kd)))
+        m2 = _step19_well_cond(rng, (4, 3), dt)
+        for o_tok, o_val in mat_ords:
+            for kd in (False, True):
+                _step19_emit_one(lines, "norm", [_step17_token(m2), o_tok, "none", "1" if kd else "0"], np.asarray(np.linalg.norm(m2, ord=o_val, keepdims=kd)))
+        # 3D with 1-axis & 2-axis & keepdims
+        a3 = _step19_well_cond(rng, (2, 4, 3), dt)
+        for ax_tok, ax_val in [("1", 1), ("-1", -1)]:
+            for o_tok, o_val in [("none", None), ("i:1", 1), ("f:inf", np.inf), ("i:0", 0)]:
+                _step19_emit_one(lines, "norm", [_step17_token(a3), o_tok, ax_tok, "0"], np.asarray(np.linalg.norm(a3, ord=o_val, axis=ax_val)))
+                _step19_emit_one(lines, "norm", [_step17_token(a3), o_tok, ax_tok, "1"], np.asarray(np.linalg.norm(a3, ord=o_val, axis=ax_val, keepdims=True)))
+        for o_tok, o_val in [("s:fro", "fro"), ("i:1", 1), ("i:-1", -1), ("i:2", 2), ("i:-2", -2), ("s:nuc", "nuc"), ("f:inf", np.inf), ("f:-inf", -np.inf)]:
+            _step19_emit_one(lines, "norm", [_step17_token(a3), o_tok, "1,2", "0"], np.asarray(np.linalg.norm(a3, ord=o_val, axis=(1, 2))))
+            _step19_emit_one(lines, "matrix_norm", [_step17_token(a3), o_tok, "1"], np.asarray(np.linalg.matrix_norm(a3, ord=o_val, keepdims=True)))
+        # vector_norm (0D, flat, multi-axis)
+        s0 = np.asarray(-3.5 if dt in (np.float32, np.float64) else -3.5 + 2.0j, dtype=dt)
+        _step19_emit_one(lines, "vector_norm", [_step17_token(s0), "f:2.0", "none", "0"], np.asarray(np.linalg.vector_norm(s0)))
+        for o_tok, o_val in [("f:2.0", 2.0), ("f:1.0", 1.0), ("f:inf", np.inf), ("f:0.0", 0.0)]:
+            _step19_emit_one(lines, "vector_norm", [_step17_token(a3), o_tok, "none", "0"], np.asarray(np.linalg.vector_norm(a3, ord=o_val)))
+            _step19_emit_one(lines, "vector_norm", [_step17_token(a3), o_tok, "0,2", "0"], np.asarray(np.linalg.vector_norm(a3, axis=(0, 2), ord=o_val)))
+            _step19_emit_one(lines, "vector_norm", [_step17_token(a3), o_tok, "0,2", "1"], np.asarray(np.linalg.vector_norm(a3, axis=(0, 2), ord=o_val, keepdims=True)))
+        # Empty matrix norms (ord=2, nuc, fro, 1, inf)
+        e03 = np.zeros((0, 3), dtype=dt)
+        for o_tok, o_val in [("s:fro", "fro"), ("i:1", 1), ("i:2", 2), ("s:nuc", "nuc"), ("f:inf", np.inf)]:
+            _step19_emit_one(lines, "norm", [_step17_token(e03), o_tok, "none", "0"], np.asarray(np.linalg.norm(e03, ord=o_val)))
+
+    # ------------------------------------------------------------------
+    # 11. outer, multi_dot, matrix_transpose, diagonal, trace, cross, tensordot (~190 cases)
+    # ------------------------------------------------------------------
+    for dt in all_dtypes:
+        x1 = _step19_well_cond(rng, (4, 1), dt)[:, 0]
+        x2 = _step19_well_cond(rng, (3, 1), dt)[:, 0]
+        _step19_emit_one(lines, "outer", [_step17_token(x1), _step17_token(x2)], np.linalg.outer(x1, x2))
+        m3 = _step19_well_cond(rng, (2, 3, 4), dt)
+        _step19_emit_one(lines, "matrix_transpose", [_step17_token(m3)], np.linalg.matrix_transpose(m3))
+        for off in (-1, 0, 1):
+            _step19_emit_one(lines, "diagonal", [_step17_token(m3), str(off)], np.linalg.diagonal(m3, offset=off))
+            _step19_emit_one(lines, "trace", [_step17_token(m3), str(off)], np.asarray(np.linalg.trace(m3, offset=off)))
+        if dt != np.bool_:
+            c1 = _step19_well_cond(rng, (2, 3), dt)
+            c2 = _step19_well_cond(rng, (2, 3), dt)
+            _step19_emit_one(lines, "cross", [_step17_token(c1), _step17_token(c2), "-1"], np.linalg.cross(c1, c2, axis=-1))
+    for dt in float_dtypes:
+        # multi_dot: 2, 3, 4, 5 matrices, plus 1-D first/last
+        a = _step19_well_cond(rng, (3, 5), dt)
+        b = _step19_well_cond(rng, (5, 2), dt)
+        c = _step19_well_cond(rng, (2, 6), dt)
+        d = _step19_well_cond(rng, (6, 4), dt)
+        e = _step19_well_cond(rng, (4, 3), dt)
+        v_l = _step19_well_cond(rng, (3, 1), dt)[:, 0]
+        v_r = _step19_well_cond(rng, (2, 1), dt)[:, 0]
+        for chain in ([a, b], [a, b, c], [a, b, c, d], [a, b, c, d, e], [v_l, a, b], [a, b, v_r], [v_l, a, b, v_r]):
+            toks = [_step17_token(x) for x in chain]
+            _step19_emit_one(lines, "multi_dot", toks, np.asarray(np.linalg.multi_dot(chain)))
+        # cross on axis=0 and broadcast
+        ca = _step19_well_cond(rng, (3, 2), dt)
+        cb = _step19_well_cond(rng, (3, 1), dt)
+        _step19_emit_one(lines, "cross", [_step17_token(ca), _step17_token(cb), "0"], np.linalg.cross(ca, cb, axis=0))
+        # tensordot: axes=0, 1, 2 and explicit axis lists
+        t1 = _step19_well_cond(rng, (2, 3, 4), dt)
+        t2 = _step19_well_cond(rng, (3, 4, 2), dt)
+        t3 = _step19_well_cond(rng, (4, 5), dt)
+        _step19_emit_one(lines, "tensordot_i", [_step17_token(t1), _step17_token(t2), "2"], np.asarray(np.linalg.tensordot(t1, t2, axes=2)))
+        _step19_emit_one(lines, "tensordot_i", [_step17_token(t1), _step17_token(t3), "1"], np.asarray(np.linalg.tensordot(t1, t3, axes=1)))
+        _step19_emit_one(lines, "tensordot_i", [_step17_token(t1[:, 0, :2]), _step17_token(t3[:2, :2]), "0"], np.asarray(np.linalg.tensordot(t1[:, 0, :2], t3[:2, :2], axes=0)))
+        _step19_emit_one(lines, "tensordot_l", [_step17_token(t1), _step17_token(t2), "0,2", "2,1"], np.asarray(np.linalg.tensordot(t1, t2, axes=([0, 2], [2, 1]))))
+
+    # ------------------------------------------------------------------
+    # 12. Exact NumPy 2.5.5 error strings (~115 cases)
+    # ------------------------------------------------------------------
+    f16_22 = np.eye(2, dtype=np.float16)
+    f16_2 = np.ones((2,), dtype=np.float16)
+    nan22 = np.array([[1.0, np.nan], [0.0, 1.0]])
+    inf22 = np.array([[1.0, np.inf], [0.0, 1.0]])
+    err_cases = [
+        # float16 rejected across all LAPACK routines (20 cases)
+        ("f16_solve", lambda: np.linalg.solve(f16_22, f16_2)),
+        ("f16_inv", lambda: np.linalg.inv(f16_22)),
+        ("f16_det", lambda: np.linalg.det(f16_22)),
+        ("f16_slogdet", lambda: np.linalg.slogdet(f16_22)),
+        ("f16_cholesky", lambda: np.linalg.cholesky(f16_22)),
+        ("f16_qr", lambda: np.linalg.qr(f16_22)),
+        ("f16_qr_r", lambda: np.linalg.qr(f16_22, mode="r")),
+        ("f16_qr_raw", lambda: np.linalg.qr(f16_22, mode="raw")),
+        ("f16_svd", lambda: np.linalg.svd(f16_22)),
+        ("f16_svdvals", lambda: np.linalg.svdvals(f16_22)),
+        ("f16_eigh", lambda: np.linalg.eigh(f16_22)),
+        ("f16_eigvalsh", lambda: np.linalg.eigvalsh(f16_22)),
+        ("f16_eig", lambda: np.linalg.eig(f16_22)),
+        ("f16_eigvals", lambda: np.linalg.eigvals(f16_22)),
+        ("f16_pinv", lambda: np.linalg.pinv(f16_22)),
+        ("f16_lstsq", lambda: np.linalg.lstsq(f16_22, f16_2, rcond=None)),
+        ("f16_cond", lambda: np.linalg.cond(f16_22)),
+        ("f16_matrix_rank", lambda: np.linalg.matrix_rank(f16_22)),
+        ("f16_norm2", lambda: np.linalg.norm(f16_22, ord=2)),
+        ("f16_mpow_neg", lambda: np.linalg.matrix_power(f16_22, -1)),
+        # <2D errors
+        ("inv_0d", lambda: np.linalg.inv(np.array(1.0))),
+        ("inv_1d", lambda: np.linalg.inv(np.ones((3,)))),
+        ("det_1d", lambda: np.linalg.det(np.ones((3,)))),
+        ("slogdet_1d", lambda: np.linalg.slogdet(np.ones((3,)))),
+        ("chol_1d", lambda: np.linalg.cholesky(np.ones((3,)))),
+        ("qr_1d", lambda: np.linalg.qr(np.ones((3,)))),
+        ("svd_1d", lambda: np.linalg.svd(np.ones((3,)))),
+        ("svdvals_1d", lambda: np.linalg.svdvals(np.ones((3,)))),
+        ("eigh_1d", lambda: np.linalg.eigh(np.ones((3,)))),
+        ("eig_1d", lambda: np.linalg.eig(np.ones((3,)))),
+        ("pinv_1d", lambda: np.linalg.pinv(np.ones((3,)))),
+        ("cond_1d", lambda: np.linalg.cond(np.ones((3,)))),
+        ("mpow_1d", lambda: np.linalg.matrix_power(np.ones((3,)), 2)),
+        # !=2D errors
+        ("lstsq_a_1d", lambda: np.linalg.lstsq(np.ones((3,)), np.ones((3,)), rcond=None)),
+        ("lstsq_a_3d", lambda: np.linalg.lstsq(np.ones((2, 2, 2)), np.ones((2, 2)), rcond=None)),
+        ("lstsq_b_0d", lambda: np.linalg.lstsq(np.eye(2), np.array(1.0), rcond=None)),
+        ("lstsq_b_3d", lambda: np.linalg.lstsq(np.eye(2), np.ones((2, 2, 2)), rcond=None)),
+        ("mdot_mid_1d", lambda: np.linalg.multi_dot([np.eye(2), np.ones((2,)), np.eye(2)])),
+        # Non-square errors
+        ("inv_rect", lambda: np.linalg.inv(np.ones((2, 3)))),
+        ("det_rect", lambda: np.linalg.det(np.ones((2, 3)))),
+        ("slogdet_rect", lambda: np.linalg.slogdet(np.ones((3, 2)))),
+        ("chol_rect", lambda: np.linalg.cholesky(np.ones((2, 3)))),
+        ("solve_rect", lambda: np.linalg.solve(np.ones((2, 3)), np.ones((2,)))),
+        ("eigh_rect", lambda: np.linalg.eigh(np.ones((2, 3)))),
+        ("eigvalsh_rect", lambda: np.linalg.eigvalsh(np.ones((2, 3)))),
+        ("eig_rect", lambda: np.linalg.eig(np.ones((2, 3)))),
+        ("eigvals_rect", lambda: np.linalg.eigvals(np.ones((2, 3)))),
+        ("svd_herm_rect", lambda: np.linalg.svd(np.ones((2, 3)), hermitian=True)),
+        ("cond_p1_rect", lambda: np.linalg.cond(np.ones((2, 3)), p=1)),
+        ("cond_fro_rect", lambda: np.linalg.cond(np.ones((2, 3)), p="fro")),
+        ("mpow_rect", lambda: np.linalg.matrix_power(np.ones((2, 3)), 2)),
+        # Singular / non-SPD / non-finite / incompatible
+        ("solve_sing", lambda: np.linalg.solve(np.zeros((3, 3)), np.ones((3,)))),
+        ("solve_sing_c", lambda: np.linalg.solve(np.zeros((2, 2), dtype=np.complex128), np.ones((2,), dtype=np.complex128))),
+        ("inv_sing", lambda: np.linalg.inv(np.zeros((3, 3)))),
+        ("mpow_sing_neg", lambda: np.linalg.matrix_power(np.zeros((2, 2)), -1)),
+        ("chol_neg", lambda: np.linalg.cholesky(np.array([[-1.0, 0.0], [0.0, 1.0]]))),
+        ("chol_zero", lambda: np.linalg.cholesky(np.zeros((2, 2)))),
+        ("chol_indef_up", lambda: np.linalg.cholesky(np.array([[1.0, 2.0], [2.0, 1.0]]), upper=True)),
+        ("chol_cplx_neg", lambda: np.linalg.cholesky(np.array([[-1.0 + 0j, 0j], [0j, 1.0 + 0j]]))),
+        ("eig_nan", lambda: np.linalg.eig(nan22)),
+        ("eig_inf", lambda: np.linalg.eig(inf22)),
+        ("eigvals_nan", lambda: np.linalg.eigvals(nan22)),
+        ("eigvals_inf", lambda: np.linalg.eigvals(inf22)),
+        ("svd_nan", lambda: np.linalg.svd(nan22)),
+        ("svd_inf", lambda: np.linalg.svd(inf22)),
+        ("svdvals_nan", lambda: np.linalg.svdvals(nan22)),
+        ("svdvals_inf", lambda: np.linalg.svdvals(inf22)),
+        ("lstsq_nan", lambda: np.linalg.lstsq(nan22, np.ones((2,)), rcond=None)),
+        ("lstsq_inf", lambda: np.linalg.lstsq(inf22, np.ones((2,)), rcond=None)),
+        ("lstsq_incompat", lambda: np.linalg.lstsq(np.ones((3, 2)), np.ones((2,)), rcond=None)),
+        ("cond_empty_00", lambda: np.linalg.cond(np.zeros((0, 0)))),
+        ("cond_empty_03", lambda: np.linalg.cond(np.zeros((0, 3)))),
+        ("cond_empty_30", lambda: np.linalg.cond(np.zeros((3, 0)))),
+        ("cond_empty_bat", lambda: np.linalg.cond(np.zeros((2, 0, 0)))),
+        ("tensorsolve_shape", lambda: np.linalg.tensorsolve(np.ones((2, 3, 2)), np.ones((2, 2)))),
+        # ValueErrors & AxisErrors
+        ("solve_1d_mis", lambda: np.linalg.solve(np.eye(3), np.ones((2,)))),
+        ("solve_nd_mis", lambda: np.linalg.solve(np.eye(3), np.ones((2, 4)))),
+        ("solve_0d_b", lambda: np.linalg.solve(np.eye(2), np.array(1.0))),
+        ("qr_bad_mode", lambda: np.linalg.qr(np.eye(2), mode="invalid")),
+        ("eigh_bad_uplo", lambda: np.linalg.eigh(np.eye(2), UPLO="Z")),
+        ("eigvalsh_bad_uplo", lambda: np.linalg.eigvalsh(np.eye(2), UPLO="Z")),
+        ("pinv_both", lambda: np.linalg.pinv(np.eye(2), rcond=1e-5, rtol=1e-5)),
+        ("pinv_finfo_i32", lambda: np.linalg.pinv(np.eye(2, dtype=np.int32), rtol=None)),
+        ("pinv_finfo_bool", lambda: np.linalg.pinv(np.eye(2, dtype=np.bool_), rtol=None)),
+        ("rank_both", lambda: np.linalg.matrix_rank(np.eye(2), tol=1e-5, rtol=1e-5)),
+        ("cond_bad_p_int", lambda: np.linalg.cond(np.eye(2), p=3)),
+        ("cond_bad_p_str", lambda: np.linalg.cond(np.eye(2), p="bad")),
+        ("norm_vec_str", lambda: np.linalg.norm(np.ones((3,)), ord="fro")),
+        ("norm_mat_num", lambda: np.linalg.norm(np.eye(2), ord=3)),
+        ("norm_mat_str", lambda: np.linalg.norm(np.eye(2), ord="bad")),
+        ("norm_dup_ax", lambda: np.linalg.norm(np.eye(2), ord=1, axis=(0, 0))),
+        ("norm_0d_ord", lambda: np.linalg.norm(np.array(1.0), ord=2)),
+        ("norm_3d_ord", lambda: np.linalg.norm(np.ones((2, 2, 2)), ord=2)),
+        ("norm_3ax", lambda: np.linalg.norm(np.ones((2, 2, 2)), axis=(0, 1, 2))),
+        ("norm_min_empty_vec", lambda: np.linalg.norm(np.zeros((0,)), ord=-np.inf)),
+        ("norm_min_empty_m2", lambda: np.linalg.norm(np.zeros((0, 3)), ord=-2)),
+        ("norm_min_empty_m1", lambda: np.linalg.norm(np.zeros((3, 0)), ord=-1)),
+        ("norm_min_empty_minf", lambda: np.linalg.norm(np.zeros((0, 3)), ord=-np.inf)),
+        ("mnorm_0d", lambda: np.linalg.matrix_norm(np.array(1.0))),
+        ("mnorm_1d", lambda: np.linalg.matrix_norm(np.ones((3,)))),
+        ("mdot_0", lambda: np.linalg.multi_dot([])),
+        ("mdot_1", lambda: np.linalg.multi_dot([np.eye(2)])),
+        ("tensorinv_ind0", lambda: np.linalg.tensorinv(np.eye(2), ind=0)),
+        ("tensorinv_indneg", lambda: np.linalg.tensorinv(np.eye(2), ind=-1)),
+        ("outer_2d_1d", lambda: np.linalg.outer(np.eye(2), np.ones((2,)))),
+        ("outer_1d_0d", lambda: np.linalg.outer(np.ones((2,)), np.array(1.0))),
+        ("mT_0d", lambda: np.linalg.matrix_transpose(np.array(1.0))),
+        ("mT_1d", lambda: np.linalg.matrix_transpose(np.ones((3,)))),
+        ("cross_2_3", lambda: np.linalg.cross(np.ones((2,)), np.ones((3,)))),
+        ("cross_3_4", lambda: np.linalg.cross(np.ones((3,)), np.ones((4,)))),
+        ("tensordot_mis", lambda: np.linalg.tensordot(np.ones((2, 3)), np.ones((4, 2)), axes=1)),
+    ]
+    for tag, fn in err_cases:
+        _step19_emit_err(lines, tag, fn)
+
+    path = FIXTURE_DIR / "step19.txt"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    n_cases = sum(1 for ln in lines if ln.startswith("case|"))
+    print(f"wrote {path} ({n_cases} cases)")
 
 
 if __name__ == "__main__":

@@ -398,6 +398,213 @@ def main():
             FFT_TOL,
         )
 
+    # ---- Step 18 / v1.2.0: mojito.random benchmarks ----
+    RAND_TOL = 1e-11
+
+    def bench_rand(name, work_fn, checksum_fn, iters):
+        samples = Samples(name, RAND_TOL)
+        for _ in range(WARMUP):
+            work_fn()
+        for _ in range(iters):
+            t0 = now_ns()
+            res = work_fn()
+            t1 = now_ns()
+            samples.add(t1 - t0, checksum_fn(res))
+        samples.report()
+
+    def sum_abs_f64(a):
+        return float(np.sum(np.abs(a), dtype=np.float64))
+
+    def sum_int(a):
+        return float(int(np.sum(a, dtype=np.int64)))
+
+    full_sizes = (64, 256, 1024, 4096, 16384, 65536, 262144, 1048576)
+    quad_sizes = (64, 1024, 65536, 1048576)
+    big_sizes = (65536, 1048576)
+
+    for n in full_sizes:
+        iters = repeat_count(n)
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.random.pcg64.f64.{n}",
+            lambda r=r, n=n: r.random(n, dtype=np.float64),
+            sum_abs_f64,
+            iters,
+        )
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.random.pcg64.f32.{n}",
+            lambda r=r, n=n: r.random(n, dtype=np.float32),
+            sum_abs_f64,
+            iters,
+        )
+        r = np.random.Generator(np.random.Philox(42))
+        bench_rand(
+            f"random.random.philox.f64.{n}",
+            lambda r=r, n=n: r.random(n, dtype=np.float64),
+            sum_abs_f64,
+            iters,
+        )
+        r = np.random.Generator(np.random.Philox(42))
+        bench_rand(
+            f"random.random.philox.f32.{n}",
+            lambda r=r, n=n: r.random(n, dtype=np.float32),
+            sum_abs_f64,
+            iters,
+        )
+
+    for n in quad_sizes:
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.uniform.pcg64.f64.{n}",
+            lambda r=r, n=n: r.uniform(-2.5, 7.5, n),
+            sum_abs_f64,
+            repeat_count(n),
+        )
+
+    for n in full_sizes:
+        iters = repeat_count(n)
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.standard_normal.pcg64.f64.{n}",
+            lambda r=r, n=n: r.standard_normal(n, dtype=np.float64),
+            sum_abs_f64,
+            iters,
+        )
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.standard_normal.pcg64.f32.{n}",
+            lambda r=r, n=n: r.standard_normal(n, dtype=np.float32),
+            sum_abs_f64,
+            iters,
+        )
+        r = np.random.Generator(np.random.Philox(42))
+        bench_rand(
+            f"random.standard_normal.philox.f64.{n}",
+            lambda r=r, n=n: r.standard_normal(n, dtype=np.float64),
+            sum_abs_f64,
+            iters,
+        )
+
+    for n in quad_sizes:
+        iters = repeat_count(n)
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.integers.pcg64.i64.{n}",
+            lambda r=r, n=n: r.integers(0, 1000, n, dtype=np.int64),
+            sum_int,
+            iters,
+        )
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.integers.pcg64.i32.{n}",
+            lambda r=r, n=n: r.integers(0, 1000, n, dtype=np.int32),
+            sum_int,
+            iters,
+        )
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.integers.pcg64.i64_pow2.{n}",
+            lambda r=r, n=n: r.integers(0, 1024, n, dtype=np.int64),
+            sum_int,
+            iters,
+        )
+
+    for n in quad_sizes:
+        iters = repeat_count(n)
+        weights = ((np.arange(n, dtype=np.int64) & 255) + 1).astype(np.float64)
+
+        def make_shuf(dt):
+            r_s = np.random.Generator(np.random.PCG64(42))
+            arr = np.arange(n, dtype=dt)
+
+            def work():
+                r_s.shuffle(arr)
+                return arr
+
+            return work
+
+        bench_rand(
+            f"random.shuffle.pcg64.i64.{n}",
+            make_shuf(np.int64),
+            lambda a, w=weights: float(np.sum(a.astype(np.float64) * w)),
+            iters,
+        )
+        bench_rand(
+            f"random.shuffle.pcg64.f64.{n}",
+            make_shuf(np.float64),
+            lambda a, w=weights: float(np.sum(a * w)),
+            iters,
+        )
+
+    for n in big_sizes:
+        iters = repeat_count(n)
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.gamma.pcg64.2_5.{n}",
+            lambda r=r, n=n: r.gamma(2.5, 1.0, n),
+            sum_abs_f64,
+            iters,
+        )
+        r = np.random.Generator(np.random.PCG64(42))
+        bench_rand(
+            f"random.poisson.pcg64.25.{n}",
+            lambda r=r, n=n: r.poisson(25.0, n),
+            sum_int,
+            iters,
+        )
+
+    # ------------------------------------------------------------------
+    # Step 19 (Mojito v1.3.0) — mojito.linalg benchmarks
+    # ------------------------------------------------------------------
+    def bench_la(name, fn, ck_fn, warm, iters, tol):
+        samples = Samples(name, tol)
+        for _ in range(warm):
+            fn()
+        for _ in range(iters):
+            t0 = now_ns()
+            res = fn()
+            t1 = now_ns()
+            samples.add(t1 - t0, ck_fn(res))
+        samples.report()
+
+    for n in (16, 64, 128, 256, 512, 1024):
+        warm = 1 if n >= 512 else (2 if n >= 256 else (3 if n >= 128 else 5))
+        iters = 3 if n >= 1024 else (5 if n >= 512 else (11 if n >= 256 else (21 if n >= 128 else 51)))
+        iters_heavy = 2 if n >= 1024 else (3 if n >= 512 else iters)
+
+        rng = np.random.default_rng(42)
+        g = rng.standard_normal((n, n))
+        b_mat = rng.standard_normal((n, n))
+        b_vec = rng.standard_normal((n,))
+        a_ls = rng.standard_normal((2 * n, n))
+        b_ls = rng.standard_normal((2 * n,))
+
+        eye_n = np.eye(n, dtype=np.float64)
+        sqn = np.sqrt(float(n))
+        a_gen = g + eye_n * sqn
+        a_det = g * (1.0 / sqn) + eye_n * 1.5
+        s_spd = (g.T @ g) * (1.0 / float(n)) + eye_n
+        a32 = a_gen.astype(np.float32)
+        b32 = b_mat.astype(np.float32)
+        bv32 = b_vec.astype(np.float32)
+
+        bench_la(f"linalg.matmul.f64.{n}", lambda: np.matmul(a_gen, b_mat), lambda r: float(np.sum(r)), warm, iters, 1e-6)
+        bench_la(f"linalg.matmul.f32.{n}", lambda: np.matmul(a32, b32), lambda r: float(np.sum(r, dtype=np.float64)), warm, iters, 1e-4)
+        bench_la(f"linalg.solve.f64.{n}", lambda: np.linalg.solve(a_gen, b_vec), lambda r: float(np.sum(np.abs(r))), warm, iters, 1e-6)
+        if n in (128, 256):
+            bench_la(f"linalg.solve.f32.{n}", lambda: np.linalg.solve(a32, bv32), lambda r: float(np.sum(np.abs(r), dtype=np.float64)), warm, iters, 1e-4)
+        bench_la(f"linalg.inv.f64.{n}", lambda: np.linalg.inv(a_gen), lambda r: float(np.sum(np.abs(r))), warm, iters, 1e-6)
+        bench_la(f"linalg.det.f64.{n}", lambda: np.linalg.det(a_det), lambda r: float(np.log(abs(float(r)))), warm, iters, 1e-6)
+        bench_la(f"linalg.cholesky.f64.{n}", lambda: np.linalg.cholesky(s_spd), lambda r: float(np.sum(r)), warm, iters, 1e-6)
+        bench_la(f"linalg.qr.f64.{n}", lambda: np.linalg.qr(a_gen), lambda r: float(np.sum(np.abs(np.diag(r[1])))), warm, iters, 1e-6)
+        bench_la(f"linalg.svd.f64.{n}", lambda: np.linalg.svd(a_gen, full_matrices=False), lambda r: float(np.sum(r[1])), warm, iters_heavy, 1e-6)
+        bench_la(f"linalg.eigh.f64.{n}", lambda: np.linalg.eigh(s_spd), lambda r: float(np.sum(np.abs(r[0]))), warm, iters_heavy, 1e-6)
+        bench_la(f"linalg.eig.f64.{n}", lambda: np.linalg.eig(a_gen), lambda r: float(np.sum(np.abs(r[0]))), warm, iters_heavy, 1e-5)
+        bench_la(f"linalg.lstsq.f64.{n}", lambda: np.linalg.lstsq(a_ls, b_ls, rcond=None), lambda r: float(np.sum(np.abs(r[0]))), warm, iters_heavy, 1e-6)
+        bench_la(f"linalg.norm.f64.{n}", lambda: np.linalg.norm(a_gen), lambda r: float(r), warm, iters, 1e-6)
+        bench_la(f"linalg.norm.f32.{n}", lambda: np.linalg.norm(a32), lambda r: float(r), warm, iters, 1e-4)
+
 
 if __name__ == "__main__":
     main()

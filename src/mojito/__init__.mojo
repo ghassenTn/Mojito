@@ -1,16 +1,17 @@
 """Mojito — an architecturally faithful NumPy port in Mojo.
 
-v1.1.0 covers the numeric in-memory subset of NumPy 2.5.5: 14 dtypes, strided
+v1.3.0 covers the numeric in-memory subset of NumPy 2.5.5: 14 dtypes, strided
 views, casting, broadcasting ufuncs, reductions, shape operations, creation,
-printing, advanced indexing, linear algebra, sorting, and the complete FFT
-surface plus top-level windows.  See ``README.md`` at the repository root and
-``docs/KNOWN_DIVERGENCES.md``.
+printing, advanced indexing, the complete AVX2/FMA LAPACK-grade ``mojito.linalg``
+subpackage, sorting, the complete FFT surface plus top-level windows, and the
+AVX2 SIMD-accelerated ``mojito.random`` module.
+See ``README.md`` at the repository root and ``docs/KNOWN_DIVERGENCES.md``.
 
 Build/test:
     ./tests/run_tests.sh
 """
 
-comptime VERSION = "1.1.0"
+comptime VERSION = "1.3.0"
 comptime ORACLE_NUMPY_VERSION = "2.5.5"
 comptime MAXDIMS = 64
 comptime ABI_VERSION = 1
@@ -53,8 +54,14 @@ from mojito.printing import (
 # Step 13 — advanced indexing helpers.
 from mojito.array import nonzero, where
 
-# Step 14 — linear algebra and sorting.
-from mojito.linalg import dot, matmul, trace, vecdot
+# Step 14 / v1.3 — linear algebra and sorting.
+import mojito.linalg as linalg
+from mojito.linalg._blas_level3 import (
+    dot,
+    matmul,
+    trace_core as trace,
+    vecdot,
+)
 from mojito.sorting import (
     argpartition,
     argsort,
@@ -73,3 +80,6 @@ from mojito.fft._windows import (
     i0,
     kaiser,
 )
+
+# Step 18 — v1.2 AVX2 SIMD random package.
+import mojito.random as random
