@@ -25,8 +25,14 @@ if [[ ! -x "$PYTHON" ]]; then
   exit 2
 fi
 
+BUILD="${BUILD:-$ROOT/build}"
+mkdir -p "$BUILD"
+
 echo "== oracle: $("$PYTHON" -c 'import numpy, platform; print("NumPy", numpy.__version__, "/ Python", platform.python_version())')"
 "$PYTHON" tests/gen_fixtures.py
+
+echo "== precompiling mojito package"
+"$MOJO" precompile src/mojito -o "$BUILD/mojito.mojoc"
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
@@ -34,7 +40,7 @@ trap 'rm -f "$tmp"' EXIT
 status=0
 for test_file in tests/test_*.mojo; do
   echo "== $test_file"
-  if ! "$MOJO" run -I src -I tests "$test_file" >"$tmp" 2>&1; then
+  if ! "$MOJO" run -I "$BUILD" -I tests "$test_file" >"$tmp" 2>&1; then
     grep -v 'Crashpad' "$tmp" || true
     status=1
     continue

@@ -10,7 +10,7 @@ from std.testing import assert_equal, assert_true, TestSuite
 
 from mojito.array import NDArray, empty
 from mojito.dtype import DTypeCode, DTypeDesc
-from mojito.scalar import ComplexSIMD, Scalar
+from mojito.scalar import ComplexSIMD
 from mojito import fft
 
 
@@ -77,7 +77,9 @@ def _assert_close_real(
 def _direct_dft(a: NDArray, inverse: Bool, norm: Int) raises -> NDArray:
     """``O(n^2)`` complex DFT of a 1-D array with NumPy normalization."""
     var n = a.shape(0)
-    var out = empty(List[Int](length=1, fill=n), DTypeDesc(DTypeCode.COMPLEX128))
+    var out = empty(
+        List[Int](length=1, fill=n), DTypeDesc(DTypeCode.COMPLEX128)
+    )
     var sign = 1.0 if inverse else -1.0
     var factor = 1.0
     if norm == 1:
@@ -102,9 +104,13 @@ def _direct_dft(a: NDArray, inverse: Bool, norm: Int) raises -> NDArray:
 
 def _direct_dft_real(a: NDArray, inverse: Bool, norm: Int) raises -> NDArray:
     var n = a.shape(0)
-    var work = empty(List[Int](length=1, fill=n), DTypeDesc(DTypeCode.COMPLEX128))
+    var work = empty(
+        List[Int](length=1, fill=n), DTypeDesc(DTypeCode.COMPLEX128)
+    )
     for i in range(n):
-        work.set_item(ComplexSIMD[DType.float64, 1](a.item(i).as_float64(), 0.0), i)
+        work.set_item(
+            ComplexSIMD[DType.float64, 1](a.item(i).as_float64(), 0.0), i
+        )
     return _direct_dft(work, inverse, norm)
 
 
@@ -123,7 +129,9 @@ comptime FORWARD = 2
 
 
 def test_impulse_and_constant() raises:
-    var impulse = empty(List[Int](length=1, fill=4), DTypeDesc(DTypeCode.FLOAT64))
+    var impulse = empty(
+        List[Int](length=1, fill=4), DTypeDesc(DTypeCode.FLOAT64)
+    )
     impulse.set_item(1.0, 0)
     var spectrum = fft.fft(impulse)
     for i in range(4):
@@ -212,7 +220,9 @@ def test_bluestein_prime_lengths() raises:
 
 def test_crop_and_pad() raises:
     var input = _real_array(8)
-    var cropped = empty(List[Int](length=1, fill=5), DTypeDesc(DTypeCode.FLOAT64))
+    var cropped = empty(
+        List[Int](length=1, fill=5), DTypeDesc(DTypeCode.FLOAT64)
+    )
     for i in range(5):
         cropped.set_item(input.item(i).as_float64(), i)
     _assert_close_complex(
@@ -222,7 +232,9 @@ def test_crop_and_pad() raises:
         1e-12,
         "crop n=5",
     )
-    var padded = empty(List[Int](length=1, fill=9), DTypeDesc(DTypeCode.FLOAT64))
+    var padded = empty(
+        List[Int](length=1, fill=9), DTypeDesc(DTypeCode.FLOAT64)
+    )
     for i in range(8):
         padded.set_item(input.item(i).as_float64(), i)
     padded.set_item(0.0, 8)
@@ -244,7 +256,14 @@ def test_rfft_matches_complex_bins() raises:
         for k in range(bins.shape(0)):
             var got = bins.item(k).as_complex128()
             var want = full.item(k).as_complex128()
-            assert_true(_cabs(ComplexSIMD[DType.float64, 1](got.re - want.re, got.im - want.im)) < 1e-12)
+            assert_true(
+                _cabs(
+                    ComplexSIMD[DType.float64, 1](
+                        got.re - want.re, got.im - want.im
+                    )
+                )
+                < 1e-12
+            )
 
 
 def test_rfft_irfft_roundtrip() raises:
@@ -312,7 +331,9 @@ def test_axis_2d() raises:
 
     var along0 = fft.fft(a, axis=0)
     for column in range(4):
-        var line = empty(List[Int](length=1, fill=3), DTypeDesc(DTypeCode.FLOAT64))
+        var line = empty(
+            List[Int](length=1, fill=3), DTypeDesc(DTypeCode.FLOAT64)
+        )
         for row in range(3):
             line.set_item(a.item(row, column).as_float64(), row)
         var expected = _direct_dft_real(line, False, BACKWARD)
@@ -330,7 +351,9 @@ def test_axis_2d() raises:
 
     var along1 = fft.fft(a, axis=1)
     for row in range(3):
-        var line = empty(List[Int](length=1, fill=4), DTypeDesc(DTypeCode.FLOAT64))
+        var line = empty(
+            List[Int](length=1, fill=4), DTypeDesc(DTypeCode.FLOAT64)
+        )
         for column in range(4):
             line.set_item(a.item(row, column).as_float64(), column)
         var expected = _direct_dft_real(line, False, BACKWARD)
@@ -356,7 +379,11 @@ def test_out_aliasing() raises:
         var got = z.item(i).as_complex128()
         var want = reference.item(i).as_complex128()
         assert_true(
-            _cabs(ComplexSIMD[DType.float64, 1](got.re - want.re, got.im - want.im))
+            _cabs(
+                ComplexSIMD[DType.float64, 1](
+                    got.re - want.re, got.im - want.im
+                )
+            )
             < 1e-12
         )
         var alias = returned.item(i).as_complex128()
