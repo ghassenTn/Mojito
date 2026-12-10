@@ -159,10 +159,10 @@ from mojito.reduce import (
     sum as _reduce_sum,
     variance as _reduce_variance,
 )
-from mojito.linalg import (
+from mojito.linalg._blas_level3 import (
     dot as _linalg_dot,
     matmul as _linalg_matmul,
-    trace as _linalg_trace,
+    trace_core as _linalg_trace,
 )
 from mojito.sorting import (
     argpartition as _sorting_argpartition,
