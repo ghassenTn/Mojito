@@ -57,7 +57,7 @@ from mojito.dtype import (
     is_unsigned,
     promote,
 )
-from mojito.memory import Buffer
+from mojito.memory import Buffer, keep_alive
 from mojito.meta import (
     ORDER_C,
     ORDER_F,
@@ -291,7 +291,7 @@ def _prepend_ones(array: NDArray, extra: Int) raises -> NDArray:
     var buffer = array._buffer.copy()
     var result = NDArray.unsafe_from_parts(
         buffer^,
-        ArcPointer(meta^),
+        meta^,
         array.offset(),
         (WRITEABLE if array.flags_writeable() else UInt8(0))
         | (ALIGNED if array.flags_aligned() else UInt8(0)),
@@ -1160,6 +1160,8 @@ def linspace(
                 target,
                 convert_fill(_cast_linspace_value(value, target), target),
             )
+    keep_alive(work)
+    keep_alive(base)
 
     if normalized == 0:
         return base^
@@ -1357,6 +1359,8 @@ def diag(array: NDArray, k: Int = 0) raises -> NDArray:
         ) * dst_stride1
         for b in range(itemsize):
             dst_ptr.unsafe_store(dst_at + b, src_ptr.unsafe_load(src_at + b))
+    keep_alive(array)
+    keep_alive(result)
     return result^
 
 
@@ -1447,6 +1451,8 @@ def _tri(array: NDArray, k: Int, lower: Bool) raises -> NDArray:
                     dst_ptr.unsafe_store(
                         dst_at + b, src_ptr.unsafe_load(src_at + b)
                     )
+    keep_alive(array)
+    keep_alive(result)
     return result^
 
 
@@ -1602,7 +1608,5 @@ def unsafe_from_span(
     var flags = ALIGNED if buffer.is_aligned(Int(dtype.alignment)) else UInt8(0)
     if writeable:
         flags = flags | WRITEABLE
-    var result = NDArray.unsafe_from_parts(
-        ArcPointer(buffer^), ArcPointer(meta^), 0, flags
-    )
+    var result = NDArray.unsafe_from_parts(ArcPointer(buffer^), meta^, 0, flags)
     return result^

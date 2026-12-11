@@ -326,3 +326,33 @@ def log2_exact(n: Int) -> Int:
         value >>= 1
         stages += 1
     return stages
+
+
+# ---------------------------------------------------------------------------
+# 5-smooth routing helpers
+# ---------------------------------------------------------------------------
+
+
+def is_5_smooth(n: Int) -> Bool:
+    """Return whether ``n`` factors into 2s, 3s and 5s only."""
+    if n < 1:
+        return False
+    var value = n
+    while value % 2 == 0:
+        value //= 2
+    while value % 3 == 0:
+        value //= 3
+    while value % 5 == 0:
+        value //= 5
+    return value == 1
+
+
+def factorize_5_smooth(n: Int) -> List[Int]:
+    """Factor a 5-smooth ``n`` into ``5...5, 3...3, 2...2`` (largest first)."""
+    var factors = List[Int]()
+    var value = n
+    for prime in [5, 3, 2]:
+        while value % prime == 0:
+            factors.append(prime)
+            value //= prime
+    return factors^

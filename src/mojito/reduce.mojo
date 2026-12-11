@@ -47,6 +47,7 @@ from mojito.iteration import (
     effective_strides,
     shape_size,
 )
+from mojito.memory import keep_alive
 from mojito.ufunc.unary import _libm_csqrt
 from mojito.scalar import (
     ScalarValue,
@@ -3363,6 +3364,8 @@ def _mean_impl(
             _store_complex(temp, cell, quotient[0], quotient[1], result_code)
         else:
             _store_f64(temp, cell, quotient[0], result_code)
+    keep_alive(sum_arr)
+    keep_alive(counts)
     return _finish(temp^, out)
 
 
@@ -3815,6 +3818,9 @@ def _var_impl(
         if len(plan.kept_axes) > 0:
             _ = _advance(kept_index, plan.kept_shape, len(plan.kept_axes))
 
+    keep_alive(mean_arr)
+    keep_alive(counts)
+    keep_alive(a)
     if not is_std:
         return _finish(temp^, out)
 

@@ -818,15 +818,12 @@ def copy_strided_pair[
     src_strides: List[Int],
     dst_ptr: Pointer[UInt8, MutUntrackedOrigin],
     dst_offset: Int,
-    dst_shape: Pointer[Int, MutUntrackedOrigin],
-    dst_strides: Pointer[Int, MutUntrackedOrigin],
-    ndim: Int,
+    imm dst_meta: ArrayMeta,
     same_value: Bool,
 ) raises:
     """Broadcast/strided loop over an already aligned destination shape."""
-    var total = 1
-    for axis in range(ndim):
-        total *= dst_shape.unsafe_load(axis)
+    var ndim = dst_meta.ndim
+    var total = dst_meta.size()
     if total == 0:
         return
     if total == 1:
@@ -836,7 +833,7 @@ def copy_strided_pair[
         return
     if ndim == 1:
         var src_stride = src_strides[0]
-        var dst_stride = dst_strides.unsafe_load(0)
+        var dst_stride = dst_meta.stride_at(0)
         var src_at = src_offset
         var dst_at = dst_offset
         for _ in range(total):
@@ -852,12 +849,12 @@ def copy_strided_pair[
         for axis in range(ndim):
             var coordinate = index[axis]
             src_at += coordinate * src_strides[axis]
-            dst_at += coordinate * dst_strides.unsafe_load(axis)
+            dst_at += coordinate * dst_meta.stride_at(axis)
         _cast_one[src, dst](src_ptr, src_at, dst_ptr, dst_at, same_value)
         var axis = ndim - 1
         while axis >= 0:
             index[axis] += 1
-            if index[axis] < dst_shape.unsafe_load(axis):
+            if index[axis] < dst_meta.shape_at(axis):
                 break
             index[axis] = 0
             axis -= 1
@@ -871,9 +868,7 @@ def copy_pair(
     src_strides: List[Int],
     dst_ptr: Pointer[UInt8, MutUntrackedOrigin],
     dst_offset: Int,
-    dst_shape: Pointer[Int, MutUntrackedOrigin],
-    dst_strides: Pointer[Int, MutUntrackedOrigin],
-    ndim: Int,
+    imm dst_meta: ArrayMeta,
     same_value: Bool = False,
 ) raises:
     """Resolve ``(src, dst)`` once, then run the pair-specialized kernel."""
@@ -887,9 +882,7 @@ def copy_pair(
                         src_strides,
                         dst_ptr,
                         dst_offset,
-                        dst_shape,
-                        dst_strides,
-                        ndim,
+                        dst_meta,
                         same_value,
                     )
                     return

@@ -61,7 +61,7 @@ def _identity_stack(imm shape: List[Int], dtype: DTypeDesc) raises -> NDArray:
         return out^
     var batch_count = out.size() // (m * m)
     var code = dtype.code
-    var ptr = out.data_ptr()
+    var ptr = out.buffer_ptr()
     var off = out.offset()
     var itemsize = out.itemsize()
     comptime for i in range(N_DTYPES):
@@ -383,9 +383,9 @@ def _cross_real[
     var batch_count = shape_size(batch)
     var batch_ndim = len(batch)
     var index = List[Int](length=batch_ndim, fill=0)
-    var ap = a.data_ptr()
-    var bp = b.data_ptr()
-    var op = out.data_ptr()
+    var ap = a.buffer_ptr()
+    var bp = b.buffer_ptr()
+    var op = out.buffer_ptr()
     for cell in range(batch_count):
         var aoff = a.offset() + offset_at(index, a_bstrides, batch_ndim)
         var boff = b.offset() + offset_at(index, b_bstrides, batch_ndim)
@@ -432,9 +432,9 @@ def _cross_complex[
     var batch_count = shape_size(batch)
     var batch_ndim = len(batch)
     var index = List[Int](length=batch_ndim, fill=0)
-    var ap = a.data_ptr()
-    var bp = b.data_ptr()
-    var op = out.data_ptr()
+    var ap = a.buffer_ptr()
+    var bp = b.buffer_ptr()
+    var op = out.buffer_ptr()
     for cell in range(batch_count):
         var aoff = a.offset() + offset_at(index, a_bstrides, batch_ndim)
         var boff = b.offset() + offset_at(index, b_bstrides, batch_ndim)

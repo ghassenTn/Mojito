@@ -234,7 +234,7 @@ def main():
             repeat_count(n),
             FFT_TOL,
         )
-    for n in (1000, 4000, 16000, 64000, 250000):
+    for n in (120, 300, 600, 1000, 4000, 16000, 64000, 250000):
         data = real_input(n)
         bench(
             f"fft.fft.f64.{n}",
@@ -243,7 +243,7 @@ def main():
             FFT_TOL,
         )
 
-    for n in (1024, 65536, 1048576):
+    for n in (1024, 65536, 1048576, 1000, 1009, 64000, 250000):
         data = real_input(n)
         bench(
             f"fft.rfft.f64.{n}",
@@ -604,6 +604,88 @@ def main():
         bench_la(f"linalg.lstsq.f64.{n}", lambda: np.linalg.lstsq(a_ls, b_ls, rcond=None), lambda r: float(np.sum(np.abs(r[0]))), warm, iters_heavy, 1e-6)
         bench_la(f"linalg.norm.f64.{n}", lambda: np.linalg.norm(a_gen), lambda r: float(r), warm, iters, 1e-6)
         bench_la(f"linalg.norm.f32.{n}", lambda: np.linalg.norm(a32), lambda r: float(r), warm, iters, 1e-4)
+
+    # ------------------------------------------------------------------
+    # Step 21 (Mojito v1.4.0) — NumPy-compatible binary I/O
+    # ------------------------------------------------------------------
+    io_n = 1048576
+    io_base = real_input(io_n)
+    io_arrays = [real_input(io_n) + 100.0 * k for k in range(4)]
+
+    def io_sum(a):
+        return float(a[0] + a[io_n // 2] + a[io_n - 1])
+
+    def io_npz_sum(path):
+        with np.load(path) as archive:
+            return float(sum(io_sum(archive[key]) for key in archive.files))
+
+    io_npy = "build/numpy_io.npy"
+    io_stored = "build/numpy_io_stored.npz"
+    io_deflated = "build/numpy_io_deflated.npz"
+    np.save(io_npy, io_base)
+    np.savez(io_stored, *io_arrays)
+    np.savez_compressed(io_deflated, *io_arrays)
+
+    io_iters = repeat_count(io_n)
+    bench(
+        f"io.save.npy.f64.{io_n}",
+        lambda: (np.save(io_npy, io_base), io_sum(io_base))[1],
+        io_iters,
+    )
+    bench(
+        f"io.load.npy.f64.{io_n}",
+        lambda: io_sum(np.load(io_npy)),
+        io_iters,
+    )
+    bench(
+        f"io.savez.f64.{io_n}x4",
+        lambda: (np.savez(io_stored, *io_arrays),
+                 sum(io_sum(a) for a in io_arrays))[1],
+        repeat_count(4 * io_n),
+    )
+    bench(
+        f"io.load_npz.f64.{io_n}x4",
+        lambda: io_npz_sum(io_stored),
+        repeat_count(4 * io_n),
+    )
+    bench(
+        f"io.savez_compressed.f64.{io_n}x4",
+        lambda: (np.savez_compressed(io_deflated, *io_arrays),
+                 sum(io_sum(a) for a in io_arrays))[1],
+        repeat_count(4 * io_n),
+    )
+    bench(
+        f"io.load_npz_compressed.f64.{io_n}x4",
+        lambda: io_npz_sum(io_deflated),
+        repeat_count(4 * io_n),
+    )
+
+    # ------------------------------------------------------------------
+    # Step 20 (Mojito v1.3.1) — O(n log n) sorting & O(n) introselect
+    # ------------------------------------------------------------------
+    ns = 100000
+    rng_s = np.random.default_rng(42)
+    s_f64 = rng_s.random(ns, dtype=np.float64)
+    s_i64 = rng_s.integers(0, 1000000000, size=ns, dtype=np.int64)
+    s_sorted = np.arange(ns, dtype=np.float64) * 0.25
+    s_dup = ((np.arange(ns, dtype=np.int64) * 37) % 16).astype(np.float64)
+
+    def ck_sorted(r):
+        return float(r[0] + r[ns // 4] + r[ns // 2] + r[3 * ns // 4] + r[ns - 1])
+
+    def ck_argsort(a):
+        return lambda idx: float(a[idx[0]] + a[idx[ns // 2]] + a[idx[ns - 1]])
+
+    bench_la("sort.quick.f64.100000", lambda: np.sort(s_f64, kind="quicksort"), ck_sorted, 3, 11, 1e-12)
+    bench_la("sort.stable.f64.100000", lambda: np.sort(s_f64, kind="stable"), ck_sorted, 3, 11, 1e-12)
+    bench_la("sort.heap.f64.100000", lambda: np.sort(s_f64, kind="heapsort"), ck_sorted, 3, 11, 1e-12)
+    bench_la("sort.quick.i64.100000", lambda: np.sort(s_i64, kind="quicksort"), ck_sorted, 3, 11, 1e-12)
+    bench_la("sort.stable.f64_sorted.100000", lambda: np.sort(s_sorted, kind="stable"), ck_sorted, 3, 11, 1e-12)
+    bench_la("sort.quick.f64_dup.100000", lambda: np.sort(s_dup, kind="quicksort"), ck_sorted, 3, 11, 1e-12)
+    bench_la("argsort.quick.f64.100000", lambda: np.argsort(s_f64, kind="quicksort"), ck_argsort(s_f64), 3, 11, 1e-12)
+    bench_la("argsort.stable.f64.100000", lambda: np.argsort(s_f64, kind="stable"), ck_argsort(s_f64), 3, 11, 1e-12)
+    bench_la("partition.f64.100000", lambda: np.partition(s_f64, ns // 2), lambda r: float(r[ns // 2]), 3, 11, 1e-12)
+    bench_la("argpartition.f64.100000", lambda: np.argpartition(s_f64, ns // 2), lambda idx: float(s_f64[idx[ns // 2]]), 3, 11, 1e-12)
 
 
 if __name__ == "__main__":

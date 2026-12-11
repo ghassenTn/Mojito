@@ -77,7 +77,6 @@ from mojito.ufunc.core import (
     resolve_promote,
     unsupported_binary_error,
 )
-from std.memory import ArcPointer
 
 
 # ---------------------------------------------------------------------------
@@ -2650,7 +2649,7 @@ def _component_view(a: NDArray, dtype: DTypeDesc, delta: Int) raises -> NDArray:
     var meta = ArrayMeta.from_shape_strides(shape, strides, dtype)
     return NDArray(
         buffer=a._buffer.copy(),
-        meta=ArcPointer(meta^),
+        meta=meta^,
         offset=a._offset + delta,
         flags=a._flags & ~OWNDATA,
     )

@@ -32,7 +32,7 @@ from mojito.fft._common import (
     rfft_kernel_name,
 )
 from mojito.fft._execute import execute_axis
-from mojito.fft._real import _rfft_error, irfft
+from mojito.fft._real import _rfft_error, execute_real_axis, irfft
 
 
 # ---------------------------------------------------------------------------
@@ -234,8 +234,8 @@ def rfftn(
     var axis = nd_transform_axis(cooked.axes[last], ndim)
     if is_complex_code(current.dtype().code):
         _rfft_error(n)
-    current = execute_axis(
-        current, n, axis, False, token, True, out_array, rfft_kernel_name(n)
+    current = execute_real_axis(
+        current, n, axis, token, False, out_array, rfft_kernel_name(n)
     )
     var ii = last - 1
     while ii >= 0:
@@ -243,8 +243,16 @@ def rfftn(
         if n < 1:
             bad_n(n)
         axis = nd_transform_axis(cooked.axes[ii], ndim)
+        # The real-axis result is freshly owned, so every remaining axis can
+        # transform in place when the length is unchanged.  The per-line
+        # gather/scatter in ``execute_axis`` makes same-buffer output safe.
+        var step_out = Optional[NDArray]()
+        if ii == 0 and out_array:
+            step_out = out_array.value()
+        elif n == current.shape(axis):
+            step_out = current
         current = execute_axis(
-            current, n, axis, False, token, False, out_array, "fft"
+            current, n, axis, False, token, False, step_out, "fft"
         )
         ii -= 1
     return current^
@@ -262,20 +270,29 @@ def irfftn(
     _empty_axes_is_error(cooked)
     var ndim = a.ndim()
     var current = a
+    var owned = False
     var token = -1
     var last = len(cooked.axes) - 1
-    var ii = 0
-    while ii < last:
+    # Process the trailing complex axes first so the most cache-hostile axis
+    # runs last, in place, on the array the previous passes produced.
+    var ii = last - 1
+    while ii >= 0:
         var n = cooked.s[ii]
         if n < 1:
             bad_n(n)
         if token < 0:
             token = parse_norm(norm)
         var axis = nd_transform_axis(cooked.axes[ii], ndim)
+        # After the first complex axis the working array is owned, so later
+        # axes can transform in place (same-buffer output is line-safe).
+        var step_out = Optional[NDArray]()
+        if owned and n == current.shape(axis):
+            step_out = current
         current = execute_axis(
-            current, n, axis, True, token, False, None, "ifft"
+            current, n, axis, True, token, False, step_out, "ifft"
         )
-        ii += 1
+        owned = True
+        ii -= 1
     var n_last = cooked.s[last]
     if n_last < 1:
         bad_n(n_last)
