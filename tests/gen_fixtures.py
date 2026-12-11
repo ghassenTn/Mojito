@@ -6108,6 +6108,7 @@ def main() -> None:
     _generate_step17()
     _generate_step18()
     _generate_step19()
+    _generate_step21()
 
 
 
@@ -10148,6 +10149,427 @@ def _generate_step19() -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
     n_cases = sum(1 for ln in lines if ln.startswith("case|"))
     print(f"wrote {path} ({n_cases} cases)")
+
+
+# ---------------------------------------------------------------------------
+# Step 21 — v1.4.0 packed/mixed-radix FFT and `.npy`/`.npz` I/O fixtures
+# ---------------------------------------------------------------------------
+
+
+def _generate_step21() -> None:
+    """Emit packed-real/mixed-radix FFT fixtures and binary I/O fixtures."""
+    import io
+    import shutil
+    import zipfile
+
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+    lines = _header()
+
+    even_lengths = (2, 4, 6, 8, 10, 12, 20, 40, 100, 120, 300, 600, 1000, 4000)
+    odd_lengths = (3, 5, 15, 25, 1001, 1009)
+
+    for n in even_lengths:
+        for dtype in (np.float64, np.float32):
+            _step17_emit_1d(
+                lines, "rfft", _step17_input(n, dtype), None, -1, None, None
+            )
+        for dtype in (np.complex128, np.complex64):
+            spectrum = _step17_complex(n // 2 + 1, dtype)
+            _step17_emit_1d(lines, "irfft", spectrum, n, -1, None, None)
+        hspectrum = _step17_complex(n // 2 + 1, np.complex128)
+        _step17_emit_1d(lines, "hfft", hspectrum, n, -1, None, None)
+        _step17_emit_1d(
+            lines, "ihfft", _step17_input(n, np.float64), None, -1, None, None
+        )
+
+    _step17_emit_1d(
+        lines, "rfft", _step17_input(64000, np.float64), None, -1, None, None
+    )
+
+    for n in odd_lengths:
+        _step17_emit_1d(
+            lines, "rfft", _step17_input(n, np.float64), None, -1, None, None
+        )
+        _step17_emit_1d(
+            lines,
+            "irfft",
+            _step17_complex(n // 2 + 1, np.complex128),
+            n,
+            -1,
+            None,
+            None,
+        )
+        _step17_emit_1d(
+            lines,
+            "hfft",
+            _step17_complex(n // 2 + 1, np.complex128),
+            n,
+            -1,
+            None,
+            None,
+        )
+        _step17_emit_1d(
+            lines, "ihfft", _step17_input(n, np.float64), None, -1, None, None
+        )
+
+    for n in (1000, 4000, 120, 300):
+        for norm in ("backward", "ortho", "forward"):
+            _step17_emit_1d(
+                lines, "rfft", _step17_input(n, np.float64), None, -1, norm, None
+            )
+            _step17_emit_1d(
+                lines,
+                "irfft",
+                _step17_complex(n // 2 + 1, np.complex128),
+                n,
+                -1,
+                norm,
+                None,
+            )
+
+    for shape in ((3, 4), (4, 6), (5, 8)):
+        grid = _step17_grid(shape, np.complex128)
+        real_grid = _step17_grid(shape, np.float64)
+        for axis in (0, 1, -1):
+            for op in ("rfft", "irfft", "hfft", "ihfft"):
+                _step17_emit_1d(lines, op, grid, None, axis, None, None)
+        for axis in (0, 1):
+            _step17_emit_1d(lines, "rfft", real_grid, None, axis, None, None)
+
+    base = _step17_input(24, np.float64)
+    for n in (2, 4, 6, 10, 12, 16, 48):
+        _step17_emit_1d(lines, "rfft", base, n, -1, None, None)
+        _step17_emit_1d(
+            lines, "irfft", _step17_complex(8), n, -1, None, None
+        )
+
+    complex8 = _step17_input(8, np.complex128)
+    real8 = _step17_input(8, np.float64)
+    _step17_emit_1d_out(lines, "rfft", real8, None, -1, None, "ok")
+    _step17_emit_1d_out(lines, "irfft", _step17_complex(5), 8, -1, None, "ok")
+    _step17_emit_1d_out(lines, "hfft", complex8, 8, -1, None, "ok")
+    _step17_emit_1d_out(lines, "ihfft", real8, 8, -1, None, "ok")
+    # ``shape`` allocates int64 for real results, which the fixture decoder
+    # does not represent, so only complex-result ops use the wrong-shape probe.
+    _step17_emit_1d_out(lines, "rfft", real8, None, -1, None, "shape")
+    _step17_emit_1d_out(lines, "irfft", _step17_complex(5), 8, -1, None, "narrow")
+    _step17_emit_1d_out(lines, "hfft", complex8, 8, -1, None, "narrow")
+    _step17_emit_1d_out(lines, "ihfft", real8, 8, -1, None, "shape")
+
+    nd_shapes = (
+        (3, 4),
+        (4, 6),
+        (5, 8),
+        (6, 10),
+        (2, 3, 4),
+        (3, 5, 6),
+        (4, 5, 10),
+    )
+    for shape in nd_shapes:
+        real = _step17_grid(shape, np.float64)
+        complex_grid = _step17_grid(shape, np.complex128)
+        _step17_emit_nd(lines, "rfft2", real, None, "d", None, None)
+        _step17_emit_nd(lines, "rfftn", real, None, None, None, None)
+        half_shape = shape[:-1] + (shape[-1] // 2 + 1,)
+        spectrum = _step17_grid(half_shape, np.complex128)
+        _step17_emit_nd(lines, "irfft2", spectrum, None, "d", None, None)
+        _step17_emit_nd(lines, "irfftn", spectrum, None, None, None, None)
+        _step17_emit_nd(lines, "rfft2", real.astype(np.float32), None, "d", None, None)
+        _step17_emit_nd(lines, "rfftn", complex_grid, None, None, None, None)
+
+    for shape, s in (
+        ((3, 4), (2, 6)),
+        ((4, 6), (8, 12)),
+        ((2, 3, 4), (3, 5, 8)),
+        ((3, 5, 6), (4, 10, 4)),
+    ):
+        real = _step17_grid(shape, np.float64)
+        _step17_emit_nd(lines, "rfft2", real, s, "d", None, None)
+        _step17_emit_nd(lines, "rfftn", real, s, None, None, None)
+
+    for n in (
+        15,
+        25,
+        27,
+        45,
+        75,
+        125,
+        135,
+        225,
+        375,
+        625,
+        1125,
+        1875,
+    ):
+        for dtype in (np.float64, np.complex128):
+            a = _step17_input(n, dtype)
+            for op in ("fft", "ifft"):
+                _step17_emit_1d(lines, op, a, None, -1, None, None)
+        _step17_emit_1d(
+            lines,
+            "rfft",
+            _step17_input(n, np.float64),
+            None,
+            -1,
+            None,
+            None,
+        )
+        _step17_emit_1d(
+            lines,
+            "irfft",
+            _step17_complex(n // 2 + 1, np.complex128),
+            n,
+            -1,
+            None,
+            None,
+        )
+
+    # ---- shift helpers (the shared fixture runner requires each family) ----
+    for shape in ((5,), (3, 4)):
+        flat = _step17_input(int(np.prod(shape)), np.float64).reshape(shape)
+        for axes_list in (None, [0], [-1]):
+            for op in ("fftshift", "ifftshift"):
+                args = [_step17_token(flat), _step17_opt_ints(axes_list)]
+                _step17_emit_plain(
+                    lines,
+                    op,
+                    args,
+                    lambda op=op, flat=flat, axes_list=axes_list: getattr(
+                        np.fft, op
+                    )(flat, axes=axes_list)
+                    if axes_list is not None
+                    else getattr(np.fft, op)(flat),
+                    _step17_tol_for(flat.dtype),
+                )
+
+    # ---- frequency helpers (the shared runner requires every family) ----
+    for op in ("fftfreq", "rfftfreq"):
+        for n in (0, 1, 2, 5, 8, 9, 16, 100):
+            for d in (1.0, 0.5, 2.0):
+                args = [str(n), struct.pack("<d", d).hex()]
+                _step17_emit_plain(
+                    lines,
+                    op,
+                    args,
+                    lambda op=op, n=n, d=d: getattr(np.fft, op)(n, d),
+                    STEP17_TOL_F64,
+                )
+
+    # ---- windows (the shared runner requires every family) --------------
+    for op in ("hanning", "hamming", "blackman", "bartlett"):
+        for n in (1, 2, 5, 8, 17):
+            _step17_emit_plain(
+                lines,
+                op,
+                [str(n)],
+                lambda op=op, n=n: getattr(np, op)(n),
+                STEP17_TOL_WINDOW,
+            )
+    for n in (1, 5, 17):
+        for beta in (0.0, 2.0, 5.5):
+            _step17_emit_plain(
+                lines,
+                "kaiser",
+                [str(n), struct.pack("<d", beta).hex()],
+                lambda n=n, beta=beta: np.kaiser(n, beta),
+                STEP17_TOL_WINDOW,
+            )
+    for n in (1, 5, 64):
+        array = _step17_input(n, np.float64)
+        _step17_emit_plain(
+            lines,
+            "i0",
+            [_step17_token(array)],
+            lambda array=array: np.i0(array),
+            STEP17_TOL_F64,
+        )
+
+    path = FIXTURE_DIR / "step21.txt"
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+    # ---- binary `.npy` fixtures --------------------------------------
+    io_dir = FIXTURE_DIR / "io"
+    if io_dir.exists():
+        shutil.rmtree(io_dir)
+    io_dir.mkdir(parents=True)
+    manifest = [
+        "# mojito binary I/O fixture manifest (NumPy 2.5.5)",
+        "# npy|file|dtype|shape|order|C-logical-hex",
+        "# npz_files|archive|comma-separated stripped names",
+        "# npz_entry|archive|key|dtype|shape|C-logical-hex",
+        "# npz_raw|archive|member|hex",
+    ]
+    io_dtypes = (
+        "bool",
+        "int8",
+        "uint8",
+        "int16",
+        "uint16",
+        "int32",
+        "uint32",
+        "int64",
+        "uint64",
+        "float16",
+        "float32",
+        "float64",
+        "complex64",
+        "complex128",
+    )
+    io_shapes = (
+        (),
+        (0,),
+        (1,),
+        (4,),
+        (2, 3),
+        (3, 0),
+        (2, 3, 4),
+        (2, 2, 2, 2, 2, 2, 2),
+    )
+    rng = np.random.default_rng(21)
+
+    def make_array(dtype, shape):
+        n = int(np.prod(shape, dtype=np.int64)) if len(shape) else 1
+        if dtype == "bool":
+            return (rng.integers(0, 2, size=n) == 1).reshape(shape)
+        if dtype.startswith("int") or dtype.startswith("uint"):
+            return rng.integers(-5, 6, size=n).astype(dtype).reshape(shape)
+        if dtype.startswith("complex"):
+            return (
+                rng.standard_normal(n) + 1j * rng.standard_normal(n)
+            ).astype(dtype).reshape(shape)
+        return rng.standard_normal(n).astype(dtype).reshape(shape)
+
+    for dtype in io_dtypes:
+        for shape_index, shape in enumerate(io_shapes):
+            array = make_array(dtype, shape)
+            if array.size >= 4 and array.dtype.kind in "fc":
+                flat = array.reshape(-1)
+                flat[0] = np.nan
+                flat[1] = np.inf
+                flat[2] = -np.inf
+                if array.dtype.kind == "f":
+                    flat[3] = -0.0
+            orders = ["C"]
+            if array.ndim >= 2 and array.size > 0:
+                orders.append("F")
+            for order in orders:
+                # NumPy's ascontiguousarray/asfortranarray promote 0-D to 1-D;
+                # keep the scalar shape for the 0-D fixture.
+                if array.ndim == 0:
+                    stored = np.array(array, copy=True, order="C")
+                elif order == "C":
+                    stored = np.ascontiguousarray(array)
+                else:
+                    stored = np.asfortranarray(array)
+                name = f"npy_{dtype}_{shape_index}_{order}.npy"
+                with open(io_dir / name, "wb") as handle:
+                    np.save(handle, stored, allow_pickle=False)
+                stored_order = (
+                    "F"
+                    if stored.flags.f_contiguous
+                    and not stored.flags.c_contiguous
+                    else "C"
+                )
+                manifest.append(
+                    "npy|"
+                    + f"{name}|{dtype}|{_shape_text(shape)}|{stored_order}|"
+                    + np.ascontiguousarray(array).tobytes().hex()
+                )
+            if array.ndim == 2 and array.size > 0:
+                name = f"npy_{dtype}_{shape_index}_NC.npy"
+                with open(io_dir / name, "wb") as handle:
+                    np.save(handle, array.T, allow_pickle=False)
+                transposed_order = (
+                    "F"
+                    if array.T.flags.f_contiguous
+                    and not array.T.flags.c_contiguous
+                    else "C"
+                )
+                manifest.append(
+                    "npy|"
+                    + f"{name}|{dtype}|{_shape_text(array.T.shape)}"
+                    + f"|{transposed_order}|"
+                    + np.ascontiguousarray(array.T).tobytes().hex()
+                )
+
+    # ---- binary `.npz` fixtures --------------------------------------
+    x = np.arange(6, dtype="<f8").reshape(2, 3)
+    y = np.array([1 + 2j, 3 - 4j], dtype="<c16")
+    empty_array = np.zeros((0, 3), dtype="<i2")
+    scalar = np.array(7, dtype="<i4")
+    np.savez(
+        io_dir / "stored.npz",
+        x=x,
+        y=y,
+        empty=empty_array,
+        scalar=scalar,
+    )
+    np.savez_compressed(io_dir / "deflated.npz", x=x, y=y)
+    np.savez(io_dir / "empty.npz")
+    np.savez(io_dir / "fortran.npz", f=np.asfortranarray(x))
+    with zipfile.ZipFile(io_dir / "zip64.npz", "w") as archive:
+        buffer = io.BytesIO()
+        np.save(buffer, x)
+        with archive.open("x.npy", "w", force_zip64=True) as member:
+            member.write(buffer.getvalue())
+    with zipfile.ZipFile(io_dir / "extra.npz", "w") as archive:
+        buffer = io.BytesIO()
+        np.save(buffer, x)
+        archive.writestr("x.npy", buffer.getvalue())
+        archive.writestr("note.txt", b"hello world")
+        archive.writestr("blob.bin", b"rawbytes")
+    with zipfile.ZipFile(io_dir / "dup.npz", "w") as archive:
+        first = io.BytesIO()
+        np.save(first, np.array([1, 2], dtype="<i4"))
+        last = io.BytesIO()
+        np.save(last, np.array([3, 4, 5], dtype="<i4"))
+        archive.writestr("d.npy", first.getvalue())
+        archive.writestr("d.npy", last.getvalue())
+
+    def add_npz(name, members):
+        manifest.append("npz_files|" + name + "|" + ",".join(members))
+
+    add_npz("stored.npz", ["x", "y", "empty", "scalar"])
+    for key, value in (("x", x), ("y", y), ("empty", empty_array), ("scalar", scalar)):
+        manifest.append(
+            f"npz_entry|stored.npz|{key}|{value.dtype.name}|"
+            f"{_shape_text(value.shape)}|{np.ascontiguousarray(value).tobytes().hex()}"
+        )
+    add_npz("deflated.npz", ["x", "y"])
+    for key, value in (("x", x), ("y", y)):
+        manifest.append(
+            f"npz_entry|deflated.npz|{key}|{value.dtype.name}|"
+            f"{_shape_text(value.shape)}|{np.ascontiguousarray(value).tobytes().hex()}"
+        )
+    add_npz("zip64.npz", ["x"])
+    manifest.append(
+        f"npz_entry|zip64.npz|x|{x.dtype.name}|{_shape_text(x.shape)}|"
+        f"{np.ascontiguousarray(x).tobytes().hex()}"
+    )
+    add_npz("extra.npz", ["x", "note.txt", "blob.bin"])
+    manifest.append(
+        f"npz_entry|extra.npz|x|{x.dtype.name}|{_shape_text(x.shape)}|"
+        f"{np.ascontiguousarray(x).tobytes().hex()}"
+    )
+    manifest.append("npz_raw|extra.npz|note.txt|" + b"hello world".hex())
+    manifest.append("npz_raw|extra.npz|blob.bin|" + b"rawbytes".hex())
+    add_npz("empty.npz", [])
+    add_npz("dup.npz", ["d"])
+    duplicate = np.array([3, 4, 5], dtype="<i4")
+    manifest.append(
+        f"npz_entry|dup.npz|d|{duplicate.dtype.name}|"
+        f"{_shape_text(duplicate.shape)}|"
+        f"{np.ascontiguousarray(duplicate).tobytes().hex()}"
+    )
+    add_npz("fortran.npz", ["f"])
+    manifest.append(
+        f"npz_entry|fortran.npz|f|{x.dtype.name}|{_shape_text(x.shape)}|"
+        f"{np.ascontiguousarray(x).tobytes().hex()}"
+    )
+    (io_dir / "manifest.txt").write_text(
+        "\n".join(manifest) + "\n", encoding="utf-8"
+    )
+    print(f"wrote {path} ({len(lines)} lines) and {io_dir} ({len(manifest)} entries)")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,23 @@ numeric subset needs:
 
 The implementation follows ``arrayprint.py`` closely so the fixture suite can
 compare against NumPy byte for byte.
+
+Thread-safety caveat (v1.x) & v2.0 roadmap
+------------------------------------------
+
+Because Mojo 1.2 has no mutable module-level globals, ``set_printoptions`` and
+``reset_printoptions`` persist state via POSIX ``setenv`` / ``unsetenv`` on
+``MOJITO_PRINT_*`` environment variables, and ``get_printoptions`` reads via
+``getenv``.  Under POSIX / glibc, ``setenv`` and ``unsetenv`` are **MT-Unsafe
+(``const:env``)**: mutating the process environment concurrently with any
+thread reading the environment (``getenv`` / ``array_str`` / libc locale) is a
+data race.  In v1.x (single-threaded execution model), call
+``set_printoptions`` / ``reset_printoptions`` only during single-threaded setup
+or pass an explicit :class:`PrintOptions` instance directly to
+``array_str(arr, options)`` / ``array_repr(arr, options)`` (which performs zero
+environment reads and is fully thread-safe).  In **v2.0**, process-environment
+mutation will be replaced by an explicit thread-safe ``PrintContext`` /
+thread-local configuration object.
 """
 from std.collections import List
 from std.complex import ComplexSIMD
@@ -151,7 +168,13 @@ struct PrintOptions(Movable):
 
 
 def get_printoptions() -> PrintOptions:
-    """Return the current NumPy-style print options."""
+    """Return the current NumPy-style print options (reads ``MOJITO_PRINT_*``).
+
+    Note: reads via libc ``getenv``; do not run concurrently with
+    :func:`set_printoptions` or :func:`reset_printoptions`.  Pass an explicit
+    :class:`PrintOptions` to ``array_str`` / ``array_repr`` for thread-safe
+    formatting.
+    """
     var opts = PrintOptions()
     opts.precision = _env_int(ENV_PRECISION, opts.precision)
     opts.threshold = _env_int(ENV_THRESHOLD, opts.threshold)
@@ -166,7 +189,11 @@ def get_printoptions() -> PrintOptions:
 
 
 def reset_printoptions():
-    """Restore the NumPy 2.5.5 defaults (test helper)."""
+    """Restore the NumPy 2.5.5 defaults (clears ``MOJITO_PRINT_*``).
+
+    Warning: calls POSIX ``unsetenv`` (**MT-Unsafe ``const:env``**); invoke
+    only from single-threaded code (planned v2.0 ``PrintContext`` replacement).
+    """
     _env_unset(ENV_PRECISION)
     _env_unset(ENV_THRESHOLD)
     _env_unset(ENV_EDGEITEMS)
@@ -189,7 +216,12 @@ def set_printoptions(
     sign: Optional[String] = None,
     floatmode: Optional[String] = None,
 ) raises:
-    """Update print options; mirrors the validation in NumPy 2.5.5."""
+    """Update print options; mirrors the validation in NumPy 2.5.5.
+
+    Warning: persists options via POSIX ``setenv`` (**MT-Unsafe
+    ``const:env``**); call only during single-threaded setup, or pass an
+    explicit :class:`PrintOptions` to ``array_str`` / ``array_repr``.
+    """
     if precision:
         if precision.value() < 0:
             raise Error("ValueError: precision must be >= 0")

@@ -1163,8 +1163,8 @@ def _slogdet_batched_real[
     var cs = a.stride(nd - 1)
     var buf = ScratchBuf[dt](m * m)
     var ipiv = IntScratch(m)
-    var s_ptr = sign_out.data_ptr()
-    var l_ptr = log_out.data_ptr()
+    var s_ptr = sign_out.buffer_ptr()
+    var l_ptr = log_out.buffer_ptr()
     for cell in range(batch_count):
         var sgn: Float64 = 1.0
         var logd: Float64 = 0.0
@@ -1232,8 +1232,8 @@ def _slogdet_batched_complex[
     var cs = a.stride(nd - 1)
     var buf = ScratchBuf[dt](2 * m * m)
     var ipiv = IntScratch(m)
-    var s_ptr = sign_out.data_ptr()
-    var l_ptr = log_out.data_ptr()
+    var s_ptr = sign_out.buffer_ptr()
+    var l_ptr = log_out.buffer_ptr()
     for cell in range(batch_count):
         var sr: Float64 = 1.0
         var si: Float64 = 0.0
@@ -1323,11 +1323,9 @@ def det(a: NDArray) raises -> NDArray:
     var lp = res.logabsdet.data_ptr()
     var op = out.data_ptr()
     if code == DTypeCode.FLOAT64:
-        var s = sp.unsafe_offset(res.sign.offset()).unsafe_bitcast[Float64]()
-        var l = lp.unsafe_offset(res.logabsdet.offset()).unsafe_bitcast[
-            Float64
-        ]()
-        var o = op.unsafe_offset(out.offset()).unsafe_bitcast[Float64]()
+        var s = sp.unsafe_bitcast[Float64]()
+        var l = lp.unsafe_bitcast[Float64]()
+        var o = op.unsafe_bitcast[Float64]()
         for i in range(n):
             var sv = s.unsafe_load(i)
             var lv = l.unsafe_load(i)
@@ -1336,11 +1334,9 @@ def det(a: NDArray) raises -> NDArray:
             else:
                 o.unsafe_store(i, sv * libm_exp(lv))
     elif code == DTypeCode.FLOAT32:
-        var s = sp.unsafe_offset(res.sign.offset()).unsafe_bitcast[Float32]()
-        var l = lp.unsafe_offset(res.logabsdet.offset()).unsafe_bitcast[
-            Float32
-        ]()
-        var o = op.unsafe_offset(out.offset()).unsafe_bitcast[Float32]()
+        var s = sp.unsafe_bitcast[Float32]()
+        var l = lp.unsafe_bitcast[Float32]()
+        var o = op.unsafe_bitcast[Float32]()
         for i in range(n):
             var sv = Float64(s.unsafe_load(i))
             var lv = Float64(l.unsafe_load(i))
@@ -1349,11 +1345,9 @@ def det(a: NDArray) raises -> NDArray:
             else:
                 o.unsafe_store(i, Float32(sv * libm_exp(lv)))
     elif code == DTypeCode.COMPLEX128:
-        var s = sp.unsafe_offset(res.sign.offset()).unsafe_bitcast[Float64]()
-        var l = lp.unsafe_offset(res.logabsdet.offset()).unsafe_bitcast[
-            Float64
-        ]()
-        var o = op.unsafe_offset(out.offset()).unsafe_bitcast[Float64]()
+        var s = sp.unsafe_bitcast[Float64]()
+        var l = lp.unsafe_bitcast[Float64]()
+        var o = op.unsafe_bitcast[Float64]()
         for i in range(n):
             var sr = s.unsafe_load(2 * i)
             var si = s.unsafe_load(2 * i + 1)
@@ -1366,11 +1360,9 @@ def det(a: NDArray) raises -> NDArray:
                 o.unsafe_store(2 * i, sr * e)
                 o.unsafe_store(2 * i + 1, si * e)
     else:
-        var s = sp.unsafe_offset(res.sign.offset()).unsafe_bitcast[Float32]()
-        var l = lp.unsafe_offset(res.logabsdet.offset()).unsafe_bitcast[
-            Float32
-        ]()
-        var o = op.unsafe_offset(out.offset()).unsafe_bitcast[Float32]()
+        var s = sp.unsafe_bitcast[Float32]()
+        var l = lp.unsafe_bitcast[Float32]()
+        var o = op.unsafe_bitcast[Float32]()
         for i in range(n):
             var sr = Float64(s.unsafe_load(2 * i))
             var si = Float64(s.unsafe_load(2 * i + 1))

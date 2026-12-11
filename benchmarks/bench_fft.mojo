@@ -151,11 +151,9 @@ def bench_nd(
         var t0 = now_ns()
         var result = _nd_call(a, s, kind)
         var t1 = now_ns()
-        var checksum = (
-            _sum_real_magnitude(result)
-            if output_is_real
-            else _sum_complex_magnitude(result)
-        )
+        var checksum = _sum_real_magnitude(
+            result
+        ) if output_is_real else _sum_complex_magnitude(result)
         samples.add(t1 - t0, checksum)
     samples.report()
 
@@ -207,7 +205,7 @@ def main() raises:
     for size in [67, 251, 1009, 4001, 16379, 65521, 262147]:
         primes.append(size)
     var smooth = List[Int]()
-    for size in [1000, 4000, 16000, 64000, 250000]:
+    for size in [120, 300, 600, 1000, 4000, 16000, 64000, 250000]:
         smooth.append(size)
 
     for n in powers:
@@ -217,7 +215,7 @@ def main() raises:
     for n in smooth:
         bench_fft(String("fft.fft.f64.", n), _real_input(n), repeat_count(n))
 
-    for n in [1024, 65536, 1048576]:
+    for n in [1024, 65536, 1048576, 1000, 1009, 64000, 250000]:
         bench_rfft(String("fft.rfft.f64.", n), _real_input(n), repeat_count(n))
         bench_irfft(
             String("fft.irfft.f64.", n),
@@ -240,12 +238,13 @@ def main() raises:
     var spec2 = _spectrum_grid(shape2.copy())
     var half2 = _spectrum_grid(half2_shape)
     bench_nd("fft.fft2.f64.256x256", grid2, no_shape, 0, repeat_count(65536))
-    bench_nd(
-        "fft.ifft2.c128.256x256", spec2, no_shape, 1, repeat_count(65536)
-    )
+    bench_nd("fft.ifft2.c128.256x256", spec2, no_shape, 1, repeat_count(65536))
     bench_nd("fft.rfft2.f64.256x256", grid2, no_shape, 2, repeat_count(65536))
     bench_nd(
-        "fft.irfft2.c128.256x256", half2, shape2.copy(), 3,
+        "fft.irfft2.c128.256x256",
+        half2,
+        shape2.copy(),
+        3,
         repeat_count(65536),
     )
 
@@ -283,12 +282,13 @@ def main() raises:
     var spec3 = _spectrum_grid(shape3.copy())
     var half3 = _spectrum_grid(half3_shape)
     bench_nd("fft.fftn.f64.32x32x32", grid3, no_shape, 4, repeat_count(32768))
-    bench_nd(
-        "fft.ifftn.c128.32x32x32", spec3, no_shape, 5, repeat_count(32768)
-    )
+    bench_nd("fft.ifftn.c128.32x32x32", spec3, no_shape, 5, repeat_count(32768))
     bench_nd("fft.rfftn.f64.32x32x32", grid3, no_shape, 6, repeat_count(32768))
     bench_nd(
-        "fft.irfftn.c128.32x32x32", half3, shape3.copy(), 7,
+        "fft.irfftn.c128.32x32x32",
+        half3,
+        shape3.copy(),
+        7,
         repeat_count(32768),
     )
 

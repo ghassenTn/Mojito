@@ -15,6 +15,7 @@ from std.sys import simd_width_of
 
 from mojito.array import NDArray, empty
 from mojito.dtype import DTypeCode, DTypeDesc
+from mojito.memory import keep_alive
 from mojito.scalar import Scalar
 
 from mojito.fft._common import TWO_PI, log2_exact
@@ -73,6 +74,8 @@ struct Pow2Plan(Movable):
                 tr.unsafe_store(off + k, Scalar[dt](cos(angle)))
                 ti.unsafe_store(off + k, Scalar[dt](sin(angle)))
             off += half
+        keep_alive(self.tw_re)
+        keep_alive(self.tw_im)
 
     def run[dt: DType](mut self, mut re: NDArray, mut im: NDArray) raises:
         """Transform ``(re, im)`` in place; length must equal ``self.n``."""
@@ -93,10 +96,16 @@ struct Pow2Plan(Movable):
                 self.stage_half[stage],
                 self.stage_off[stage],
             )
+        keep_alive(re)
+        keep_alive(im)
+        keep_alive(self.tw_re)
+        keep_alive(self.tw_im)
 
 
 @always_inline
-def _bit_reverse[dt: DType](
+def _bit_reverse[
+    dt: DType
+](
     re: Pointer[Scalar[dt], MutUntrackedOrigin],
     im: Pointer[Scalar[dt], MutUntrackedOrigin],
     n: Int,
@@ -119,7 +128,9 @@ def _bit_reverse[dt: DType](
 
 
 @always_inline
-def _dit_stage[dt: DType](
+def _dit_stage[
+    dt: DType
+](
     re: Pointer[Scalar[dt], MutUntrackedOrigin],
     im: Pointer[Scalar[dt], MutUntrackedOrigin],
     tw_r: Pointer[Scalar[dt], MutUntrackedOrigin],

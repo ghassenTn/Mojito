@@ -8,7 +8,7 @@ from std.collections import List
 from std.ffi import external_call
 
 from mojito import MAXDIMS
-from mojito.array import NDArray
+from mojito.array import NDArray, buffers_overlap
 from mojito.casting import ORDER_K, layout_strides
 from mojito.dtype import CastingRule, DTypeCode, DTypeDesc, can_cast
 from mojito.indexing import normalize_axis
@@ -185,17 +185,16 @@ def allocate_k_order(
 
 
 def buffers_share(a: NDArray, b: NDArray) -> Bool:
-    """Return True when ``a`` and ``b`` point into the same underlying ``Buffer``.
-    """
-    return Int(a._buffer[].ptr) == Int(b._buffer[].ptr)
+    """Return True when ``a`` and ``b`` overlap in memory (Amendment A1)."""
+    return buffers_overlap(a, b)
 
 
 def same_layout_exact(a: NDArray, b: NDArray) -> Bool:
-    """Return True when ``a`` and ``b`` alias the exact same buffer, offset, strides, and dtype.
+    """Return True when ``a`` and ``b`` alias the exact same start address, strides, and dtype.
     """
     if not buffers_share(a, b):
         return False
-    if a.offset() != b.offset():
+    if Int(a.data_ptr()) != Int(b.data_ptr()):
         return False
     if a.dtype().code != b.dtype().code:
         return False

@@ -484,3 +484,165 @@ Notes:
 * **Near-parity and wins at large $N$:** At $N = 1024$, pure Mojo achieves **1.01×** on `cholesky`, **1.04×** on `inv` (**0.89× / 1.12× faster** at $N = 512$), **1.12–1.16×** on `matmul` (**0.96× / 1.05× faster** at $N = 512$), **1.34×** on `svd`, **1.38×** on `det`, **1.41×** on `solve`, **1.48×** on `qr`, **1.85×** on `eigh`, and **0.63× (1.58× faster)** on `norm f64`.
 * **Small-matrix and general-eig wins:** Zero Python/C-API wrapper dispatch overhead makes Mojito **1.5×–3.1× faster** than NumPy across $N = 16$ decompositions, and **1.15×–2.34× faster** on `eig` across $N \in \{16, 64, 128, 256\}$. At $N = 1024$, `eig` is 3.10× because OpenBLAS/LAPACK uses multi-shift aggressive early deflation (`DLAQR0`), whereas Mojito uses single-bulge Francis double-shift QR (`_dhseqr`).
 * **`lstsq` (`2N × N`):** Mojito's Chan pre-QR + Gu-Eisenstat `DBDSDC` direct $Q^T b$ path matches NumPy's `DGELSD` at $N = 16$ (**0.96×**) and tracks within **2.42–2.87×** at $N = 512..1024$ (LAPACK `DGELSD` solves the bidiagonal system directly in the divide-and-conquer tree without forming full $U$ and $V^T$).
+
+---
+
+# v1.3.1 — Hardening, Inline SBO Views & $O(n \log n)$ Sorting Benchmarks (2026-12-10)
+
+Measured with the same host, protocol, and single-core pinning via
+`./benchmarks/run_benchmarks.sh` (Intel Core i3-1315U, Linux x86-64 AVX2/FMA3,
+CPU 2 pinned, `OPENBLAS_NUM_THREADS=1`, NumPy 2.5.5 / CPython 3.14.0 oracle
+backed by OpenBLAS 0.3.34.237.2 Haswell, `-O3` release build with precompiled
+`build/mojito.mojoc`). **259/259 workloads match the NumPy checksum** (249
+v1.0–v1.3 rows + 10 new `bench_sorting` rows at $N = 100,000$; sorting rows use
+`tol:1e-12`).
+
+## Inline `ArrayMeta` SBO (`SBO_NDIM = 6`) View & Small-Array Deltas (CPU 2, `-O3`)
+
+Embedding `Array[Int, 6]` shape/strides + niche-optimized 8-byte `Optional[Pointer]`
+heap fallback inside `ArrayMeta` (120 B) and embedding `ArrayMeta` by value inside
+`NDArray` (144 B, freezing `ABI_VERSION = 1`), combined with zero-allocation SBO fast
+paths in `transpose()`, `get_view()`, and `reshape()`, eliminates all 5–8 per-view
+`malloc`/`free` pairs on `ndim <= 6`. All three view benchmarks flip from **2.0–2.7×
+slower than NumPy** to **1.64×–2.40× faster than NumPy**:
+
+| Workload | NumPy 2.5.5 min | Pre-SBO (Step 15–v1.3.0) | Mojito v1.3.1 min | Mojo/NumPy | Speedup vs NumPy | Speedup vs Pre-SBO | Checksum |
+|---|---:|---:|---:|---:|---:|---:|:--:|
+| `view.transpose.f64.100000` | 87 ns | 205 ns | **53 ns** | **0.61×** | **1.64×** | **3.87×** | same |
+| `view.slice.f64.100000` | 144 ns | 400 ns | **60 ns** | **0.42×** | **2.40×** | **6.67×** | same |
+| `view.reshape.f64.100000` | 144 ns | 299 ns | **73 ns** | **0.51×** | **1.97×** | **4.10×** | same |
+| `elementwise.add.f32.1000` | 633 ns | 1.8 µs | **1.1 µs** | 1.67× | 0.60× | **1.6×** | same |
+| `elementwise.mul.f32.1000` | 639 ns | 1.7 µs | **1.0 µs** | 1.60× | 0.63× | **1.7×** | same |
+| `elementwise.sqrt.f32.1000` | 697 ns | 1.7 µs | **918 ns** | 1.32× | 0.76× | **1.9×** | same |
+| `elementwise.add.f64.1000` | 1.0 µs | 1.5 µs | **1.7 µs** | 1.71× | 0.59× | ~1.0× | same |
+| `elementwise.mul.f64.1000` | 1.1 µs | 1.6 µs | **1.7 µs** | 1.61× | 0.62× | ~1.0× | same |
+| `random.integers.pcg64.i64_pow2.64` | 2.8 µs | 246 ns | **202 ns** | **0.07×** | **13.92×** | **1.22×** | same (tol 1e-11) |
+| `linalg.cholesky.f64.16` | 3.2 µs | 1.2 µs | **862 ns** | **0.27×** | **3.69×** | **1.39×** | same (tol 1e-06) |
+| `linalg.norm.f64.16` | 846 ns | 871 ns | **500 ns** | **0.59×** | **1.69×** | **1.74×** | same (tol 1e-06) |
+
+## Full `bench_sorting` Comparison ($N = 100,000$, CPU 2, `-O3`)
+
+Replaced `src/mojito/sorting.mojo`'s $O(n^2)$ insertion sort (which required multiple
+seconds at $N = 100,000$) with $O(n \log n)$ **Introsort** (`kind="quick"`), **Timsort**
+(`kind="stable"`/`"merge"`), **Heapsort** (`kind="heap"`), and $O(n)$ **Introselect**
+with iterative BFPRT median-of-medians fallback (`partition`/`argpartition`), plus a
+32-byte SIMD contiguous copy fast path in `NDArray._copy_data_from`:
+
+| Workload | NumPy 2.5.5 min | Mojito v1.3.1 min | Mojo/NumPy | speedup | Checksum | Notes |
+|---|---:|---:|---:|---:|:--:|---|
+| `sort.quick.f64.100000` | 681.9 µs | **5.51 ms** | 8.09× | 0.12× | same (tol 1e-12) | Introsort vs NumPy AVX2 `x86-simd-sort` (target `< 10 ms`) |
+| `sort.stable.f64.100000` | 6.27 ms | **6.45 ms** | **1.03×** | 0.97× | same (tol 1e-12) | Timsort — near 1:1 parity with NumPy C Timsort (target `< 12 ms`) |
+| `sort.heap.f64.100000` | 675.1 µs | **8.78 ms** | 13.01× | 0.08× | same (tol 1e-12) | Pure Heapsort (NumPy 2.5.5 routes `heapsort` to `x86-simd-sort`) |
+| `sort.quick.i64.100000` | 1.05 ms | **4.93 ms** | 4.69× | 0.21× | same (tol 1e-12) | Introsort on 100k random `int64` |
+| `sort.stable.f64_sorted.100000` | 91.2 µs | **104.2 µs** | **1.14×** | 0.87× | same (tol 1e-12) | $O(n)$ Timsort natural-run detection (target `< 0.5 ms`) |
+| `sort.quick.f64_dup.100000` | 182.1 µs | **1.63 ms** | 8.96× | 0.11× | same (tol 1e-12) | Hoare 50/50 split on 16-value duplicates (zero quadratic cliff) |
+| `argsort.quick.f64.100000` | 1.81 ms | **6.73 ms** | 3.72× | 0.27× | same (tol 1e-12) | Iterative Introsort indirect indices |
+| `argsort.stable.f64.100000` | 7.44 ms | **12.69 ms** | 1.71× | 0.59× | same (tol 1e-12) | Timsort indirect indices |
+| `partition.f64.100000` | 163.0 µs | **651.4 µs** | 3.99× | 0.25× | same (tol 1e-12) | Introselect median `kth=50000` (target `< 2.0 ms`) |
+| `argpartition.f64.100000` | 158.7 µs | **726.9 µs** | 4.58× | 0.22× | same (tol 1e-12) | Introselect indirect median `kth=50000` |
+
+## Cross-Suite Zero-Regression Summary (v1.3.1 Authoritative 259-Workload Run)
+
+Selected cross-suite highlights from the same back-to-back v1.3.1 run (confirming
+zero regressions after the `linalg/` 13-module split, SBO-6 inline `ArrayMeta`, and
+A1 `buffers_overlap` hardening):
+
+| Workload | NumPy 2.5.5 min | Mojito v1.3.1 min | Mojo/NumPy | speedup | Checksum |
+|---|---:|---:|---:|---:|:--:|
+| `elementwise.add.f64.1000000` | 1.05 ms | 1.03 ms | **0.98×** | **1.02×** | same |
+| `elementwise.sqrt.f64.1000000` | 805.9 µs | 800.0 µs | **0.99×** | **1.01×** | same |
+| `strided.transpose_add.f64.1024` | 3.45 ms | 2.73 ms | **0.79×** | **1.26×** | same |
+| `reduce.sum.f64.1000000` | 255.0 µs | 224.4 µs | **0.88×** | **1.14×** | same |
+| `fft.fft2.f64.1024x1024` | 32.39 ms | 32.00 ms | **0.99×** | **1.01×** | same (tol 1e-09) |
+| `random.random.pcg64.f32.1048576` | 1.95 ms | 556.2 µs | **0.29×** | **3.50×** | same (tol 1e-11) |
+| `random.random.philox.f32.1048576` | 2.40 ms | 828.2 µs | **0.35×** | **2.89×** | same (tol 1e-11) |
+| `random.standard_normal.pcg64.f64.1048576` | 10.04 ms | 3.09 ms | **0.31×** | **3.25×** | same (tol 1e-11) |
+| `random.standard_normal.pcg64.f32.1048576` | 9.15 ms | 2.37 ms | **0.26×** | **3.86×** | same (tol 1e-11) |
+| `random.integers.pcg64.i64.1048576` | 2.62 ms | 973.8 µs | **0.37×** | **2.69×** | same (tol 1e-11) |
+| `random.shuffle.pcg64.i64.1048576` | 10.39 ms | 7.36 ms | **0.71×** | **1.41×** | same (tol 1e-11) |
+| `linalg.matmul.f64.128` | 82.6 µs | 81.2 µs | **0.98×** | **1.02×** | same (tol 1e-06) |
+| `linalg.matmul.f64.512` | 4.80 ms | 4.85 ms | 1.01× | 0.99× | same (tol 1e-06) |
+| `linalg.matmul.f32.512` | 2.36 ms | 2.38 ms | 1.01× | 0.99× | same (tol 0.0001) |
+| `linalg.matmul.f64.1024` | 38.67 ms | 40.95 ms | 1.06× | 0.94× | same (tol 1e-06) |
+| `linalg.inv.f64.512` | 10.37 ms | 10.66 ms | 1.03× | 0.97× | same (tol 1e-06) |
+| `linalg.inv.f64.1024` | 69.40 ms | 70.21 ms | 1.01× | 0.99× | same (tol 1e-06) |
+| `linalg.cholesky.f64.1024` | 18.38 ms | 20.33 ms | 1.11× | 0.90× | same (tol 1e-06) |
+| `linalg.svd.f64.1024` | 426.60 ms | 663.09 ms | 1.55× | 0.64× | same (tol 1e-06) |
+| `linalg.eigh.f64.1024` | 161.09 ms | 289.86 ms | 1.80× | 0.56× | same (tol 1e-06) |
+| `linalg.eig.f64.128` | 7.50 ms | 3.24 ms | **0.43×** | **2.32×** | same (tol 1e-05) |
+| `linalg.norm.f32.1024` | 94.1 µs | 73.4 µs | **0.78×** | **1.28×** | same (tol 0.0001) |
+
+Notes:
+* **Random speedup range (v1.3.1):** All **84/84** `bench_random` workloads beat NumPy 2.5.5 by **1.23×–13.92×** (min: `random.gamma.pcg64.2_5.1048576` at 1.23×; max: `random.integers.pcg64.i64_pow2.64` at 13.92×).
+* **Sorting vs. NumPy 2.5.5 `x86-simd-sort`:** NumPy 2.5.5 dispatches `quicksort` and `heapsort` on contiguous `f64`/`i64` to Intel's AVX2 vectorized `x86-simd-sort` bitonic/qsort network (~0.68 ms at 100k), whereas Mojito v1.3.1 ships scalar comparison-based Introsort (5.51 ms `f64`, 4.93 ms `i64`), Timsort (**6.45 ms — 1.03× of NumPy's C Timsort**), and Introselect (**651 µs** median partition) across all 14 dtypes and arbitrary strides, eliminating the previous multi-second $O(n^2)$ cliff by $> 1,000\times$ and beating every blueprint target (`< 10 ms` / `< 12 ms` / `< 0.5 ms` / `< 2.0 ms`). SIMD vectorized sorting for contiguous numeric lanes is a clean future optimization.
+* **Surgical `linalg/` decomposition:** Splitting `_blas_level3.mojo`, `_eig.mojo`, and `_svd.mojo` into 13 acyclic modules (`< 2,400` LOC each) produced **zero performance regression** across all 80 `linalg` workloads (in fact, large-matrix `inv`, `svd`, `eigh`, `eig`, and `lstsq` ran faster under the v1.3.1 build).
+
+---
+
+# v1.4 — Packed Real FFT, Mixed-Radix 2/3/5 & Binary I/O Benchmarks (2026-12-10)
+
+Authoritative run of the complete v1.4.0 suite on the project host:
+`./benchmarks/run_benchmarks.sh` (CPU 2, `OPENBLAS_NUM_THREADS=1`, `-O3`).
+**276/276 workloads match the NumPy 2.5.5 checksum** (280 printed rows; the
+four duplicated `linalg.matmul` keys are the 128/256 f32/f64 rows, which share
+an oracle key). FFT rows use
+`tol:1e-9`; I/O rows use the exact quantized-data checksum `519.75`/`39879.0`.
+
+## FFT: v1.3.1 → v1.4.0
+
+| Workload | NumPy min | Mojito v1.3.1 | Mojito v1.4.0 | v1.4 / v1.3.1 | Mojo / NumPy |
+|---|---:|---:|---:|---:|---:|
+| `fft.fft.f64.1000` | 14.44 µs | 80.89 µs (Bluestein) | **10.58 µs** | **7.65× faster** | 0.73× |
+| `fft.fft.f64.64000` | 696.7 µs | 9.66 ms (Bluestein) | **923.0 µs** | **10.46× faster** | 1.32× |
+| `fft.fft.f64.250000` | 4.507 ms | 50.86 ms (Bluestein) | **4.566 ms** | **11.14× faster** | 1.01× |
+| `fft.rfft.f64.1048576` | 15.55 ms | 50.22 ms | **22.08 ms** | **2.27× faster** | 1.42× |
+| `fft.irfft.f64.1048576` | 16.92 ms | 57.91 ms | **25.52 ms** | **2.27× faster** | 1.51× |
+| `fft.rfft2.f64.1024x1024` | 7.455 ms | 13.68 ms | **8.032 ms** | **1.70× faster** | 1.08× |
+| `fft.irfft2.c128.1024x1024` | 7.687 ms | 17.96 ms | **9.680 ms** | **1.86× faster** | 1.26× |
+| `fft.rfftn.f64.128x128x128` | 20.40 ms | — | **25.41 ms** | — | 1.25× |
+| `fft.irfftn.c128.128x128x128` | 18.50 ms | 39.36 ms | **24.54 ms** | **1.60× faster** | 1.33× |
+| `fft.fft.f64.1048576` (pow2) | 34.83 ms | 51.11 ms | 51.51 ms | +0.8 % | 1.48× |
+| `fft.fft.f64.262147` (prime) | 46.90 ms | 134.42 ms | 136.45 ms | +1.5 % | 2.91× |
+
+The mixed-radix gate rows at 120/300/600 measured **5.14× / 11.3× / 11.7×**
+against the paired Bluestein build (no v1.3.1 benchmark row existed for those
+lengths). `fft.fft.f64.1000`, `64000`, and `250000` use the old benchmark's own
+Bluestein numbers above. Pure-pow2 and prime rows stay within the ±5 % gate.
+
+`rfft2` decomposition: the packed last axis drops from 6.07 → 4.74 ms; the
+remaining axis-0 complex pass drops from 7.61 ms out-of-place to ≈3.3 ms via the
+new blocked in-place 2-D driver (four adjacent columns per gather/scatter,
+same plan, scalar tail). The checksum `6232795866.564233` is identical to the
+unblocked path.
+
+## Binary I/O: v1.4.0 vs NumPy 2.5.5
+
+| Workload | NumPy min | Mojito min | Mojo / NumPy |
+|---|---:|---:|---:|
+| `io.save.npy.f64.1048576` | 5.394 ms | **5.283 ms** | **0.98×** |
+| `io.load.npy.f64.1048576` | 1.275 ms | **1.190 ms** | **0.93×** |
+| `io.savez.f64.1048576x4` | 33.28 ms | **30.01 ms** | **0.90×** |
+| `io.load_npz.f64.1048576x4` | 13.76 ms | **13.54 ms** | **0.98×** |
+| `io.savez_compressed.f64.1048576x4` | 127.17 ms | 132.78 ms | 1.04× |
+| `io.load_npz_compressed.f64.1048576x4` | 17.08 ms | **17.08 ms** | **1.00×** |
+
+The `.npy` writer is byte-identical to NumPy across the 168 fixture cases, so
+`io.save` is comparing the same bytes written by both libraries. The stored
+`.npz` archive is 33,555,342 B vs NumPy's 33,555,422 B (header/padding only).
+
+**Compression-size deviation (recorded honestly):** on the benchmark's periodic
+quarter-integer data, `savez_compressed` produces **566,435 B** vs zlib's
+**269,388 B** for the same four arrays (**2.10× larger**), missing the
+blueprint's *soft* ≤1.25× size target. The decoder handles zlib's dynamic
+Huffman blocks, but the pure-Mojo compressor emits fixed-Huffman blocks only;
+dynamic-Huffman tree construction was explicitly out of v1.4 scope. Wall time
+stays within the ≤3× soft target (1.04× of NumPy), and DEFLATE output is valid
+and round-trips through both zlib and NumPy.
+
+## Notes
+
+* Host variance on the i3-1315U is visible in the pure-pow2/prime rows; all
+  v1.4 gates are evaluated against the same-session old-side builds recorded in
+  `benchmarks/results.md` and the v1.4 blueprint §3.6.1.
+* New I/O workloads write to `build/bench_io_*.npy|.npz`; the measured archive
+  sizes above come from those exact files after the run.

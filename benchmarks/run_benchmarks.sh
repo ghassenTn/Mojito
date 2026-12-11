@@ -44,7 +44,7 @@ mkdir -p "$BUILD"
 if [[ "${1:-}" != "--no-build" ]]; then
   echo "== precompiling mojito package"
   "$MOJO" precompile src/mojito -o "$BUILD/mojito.mojoc"
-  for name in bench_elementwise bench_reduce bench_views_linalg bench_fft bench_random bench_linalg; do
+  for name in bench_elementwise bench_reduce bench_views_linalg bench_fft bench_random bench_linalg bench_sorting bench_io; do
     echo "== building $name"
     "$MOJO" build -O3 -I "$BUILD" -I benchmarks \
       "benchmarks/$name.mojo" -o "$BUILD/$name"
@@ -55,7 +55,7 @@ echo "== running NumPy oracle (OPENBLAS_NUM_THREADS=1, CPU $PIN_CPU)"
 OPENBLAS_NUM_THREADS=1 "${PIN[@]}" "$PYTHON" \
   benchmarks/bench_numpy_oracle.py >"$BUILD/oracle.txt"
 
-for name in bench_elementwise bench_reduce bench_views_linalg bench_fft bench_random bench_linalg; do
+for name in bench_elementwise bench_reduce bench_views_linalg bench_fft bench_random bench_linalg bench_sorting bench_io; do
   echo "== running $name"
   "${PIN[@]}" "$BUILD/$name" >"$BUILD/$name.txt"
 done
@@ -67,7 +67,7 @@ import sys
 build = pathlib.Path(sys.argv[1])
 files = ["oracle.txt", "bench_elementwise.txt", "bench_reduce.txt",
          "bench_views_linalg.txt", "bench_fft.txt", "bench_random.txt",
-         "bench_linalg.txt"]
+         "bench_linalg.txt", "bench_sorting.txt", "bench_io.txt"]
 
 
 def load(name):

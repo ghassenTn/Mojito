@@ -28,6 +28,7 @@ from mojito.memory import (
     Buffer,
     DEFAULT_ALIGNMENT,
     is_valid_alignment,
+    keep_alive,
 )
 
 
@@ -98,6 +99,7 @@ def test_zero_size_allocation_is_non_null() raises:
     # zero_fill must respect the logical size 0: the sentinel byte is untouched.
     buffer.zero_fill()
     assert_equal(buffer.ptr.unsafe_load(0), UInt8(0x5A))
+    keep_alive(buffer)
 
 
 def test_zero_fill() raises:
@@ -112,6 +114,7 @@ def test_zero_fill() raises:
     # Idempotent.
     buffer.zero_fill()
     assert_equal(buffer.ptr.unsafe_load(0), UInt8(0))
+    keep_alive(buffer)
 
 
 # ---------------------------------------------------------------------------

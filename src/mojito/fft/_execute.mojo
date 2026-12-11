@@ -3,8 +3,11 @@
 Every public transform reduces to independent 1-D lines along one axis.  This
 module owns the dtype dispatch for reading arbitrary input dtypes, the
 line-odometer for non-axis coordinates, and the K-order output allocation.
-The kernel itself is selected here: a radix-2 DIT plan for powers of two and
-Bluestein for every other length.
+The kernel itself is selected by ``ComplexKernel``: a radix-2 DIT plan for
+powers of two, a mixed-radix 2/3/5 Stockham plan for other 5-smooth lengths,
+and Bluestein for every remaining length.  A blocked in-place path accelerates
+C-contiguous 2-D complex transforms along axis 0, where adjacent lines form
+one vector-friendly contiguous run.
 """
 
 from std.collections import List
@@ -29,13 +32,20 @@ from mojito.fft._common import (
     bad_n,
     complex_result_code,
     compute_code,
+    is_5_smooth,
     is_power_of_two,
     norm_factor,
     normalized_axis,
     parse_norm,
     validate_out,
 )
+from mojito.fft._mixed_radix import MixedRadixPlan
 from mojito.fft._plan import Pow2Plan
+from mojito.memory import keep_alive
+
+
+comptime _BLOCK_LINES = 4
+"""Adjacent lines per blocked in-place axis-0 pass."""
 
 
 # ---------------------------------------------------------------------------
@@ -222,11 +232,56 @@ def scatter_complex_line[
 
 
 # ---------------------------------------------------------------------------
+# Plan selection
+# ---------------------------------------------------------------------------
+
+
+struct ComplexKernel(Movable):
+    """One selected 1-D complex plan: pow2, mixed-radix, or Bluestein.
+
+    Only the selected plan is constructed; the other ``Optional`` slots stay
+    empty, so a pow2 length never pays for a Bluestein allocation.
+    """
+
+    var kind: Int
+    var n: Int
+    var inverse: Bool
+    var pow2: Optional[Pow2Plan]
+    var mixed: Optional[MixedRadixPlan]
+    var blue: Optional[BluesteinPlan]
+
+    def __init__(out self, n: Int, dt: DTypeCode, inverse: Bool) raises:
+        self.kind = 0
+        self.n = n
+        self.inverse = inverse
+        self.pow2 = None
+        self.mixed = None
+        self.blue = None
+        if is_power_of_two(n):
+            self.pow2 = Pow2Plan(n, dt, inverse)
+        elif is_5_smooth(n):
+            self.kind = 1
+            self.mixed = MixedRadixPlan(n, dt, inverse)
+        else:
+            self.kind = 2
+            self.blue = BluesteinPlan(n, dt)
+
+    def run[dt: DType](mut self, mut re: NDArray, mut im: NDArray) raises:
+        """Run the selected unnormalized plan on one line."""
+        if self.kind == 0:
+            self.pow2.value().run[dt](re, im)
+        elif self.kind == 1:
+            self.mixed.value().run[dt](re, im)
+        else:
+            self.blue.value().run[dt](re, im, self.inverse)
+
+
+# ---------------------------------------------------------------------------
 # Axis driver
 # ---------------------------------------------------------------------------
 
 
-def _axis_loop_pow2[
+def _axis_loop[
     dt: DType
 ](
     a: NDArray,
@@ -238,10 +293,10 @@ def _axis_loop_pow2[
     scale: Float64,
     mut re: NDArray,
     mut im: NDArray,
+    mut kernel: ComplexKernel,
 ) raises:
     var wr = re.data_ptr().unsafe_bitcast[Scalar[dt]]()
     var wi = im.data_ptr().unsafe_bitcast[Scalar[dt]]()
-    var plan = Pow2Plan(n, dtype_code_of_scalar[dt](), inverse)
     var m = a.shape(axis)
     var count = m if m < n else n
     var in_stride = a.stride(axis)
@@ -251,7 +306,7 @@ def _axis_loop_pow2[
         var base_in = cursor.base(a)
         var base_out = cursor.base(target)
         gather_line[dt](a, base_in, in_stride, count, n, wr, wi)
-        plan.run[dt](re, im)
+        kernel.run[dt](re, im)
         scatter_complex_line[dt](
             target, base_out, out_stride, out_count, wr, wi, scale
         )
@@ -259,37 +314,82 @@ def _axis_loop_pow2[
             break
 
 
-def _axis_loop_blue[
+def _blocked_axis0_applies(
+    a: NDArray, target: NDArray, axis: Int, n: Int, output_bins: Bool
+) -> Bool:
+    """Whether the blocked in-place 2-D axis-0 driver applies."""
+    if output_bins:
+        return False
+    if axis != 0 or a.ndim() != 2:
+        return False
+    var code = a.dtype().code
+    if code != DTypeCode.COMPLEX128 and code != DTypeCode.COMPLEX64:
+        return False
+    if n != a.shape(0) or a.shape(1) < _BLOCK_LINES:
+        return False
+    if not a.flags_c() or not target.flags_c():
+        return False
+    return a.data_ptr() == target.data_ptr()
+
+
+def _blocked_axis0[
     dt: DType
 ](
     a: NDArray,
-    target: NDArray,
-    axis: Int,
     n: Int,
-    out_count: Int,
-    inverse: Bool,
+    cols: Int,
     scale: Float64,
-    mut re: NDArray,
-    mut im: NDArray,
+    mut kernel: ComplexKernel,
 ) raises:
-    var wr = re.data_ptr().unsafe_bitcast[Scalar[dt]]()
-    var wi = im.data_ptr().unsafe_bitcast[Scalar[dt]]()
-    var plan = BluesteinPlan(n, dtype_code_of_scalar[dt]())
-    var m = a.shape(axis)
-    var count = m if m < n else n
-    var in_stride = a.stride(axis)
-    var out_stride = target.stride(axis)
-    var cursor = LineIndex(a, axis)
-    while True:
-        var base_in = cursor.base(a)
-        var base_out = cursor.base(target)
-        gather_line[dt](a, base_in, in_stride, count, n, wr, wi)
-        plan.run[dt](re, im, inverse)
-        scatter_complex_line[dt](
-            target, base_out, out_stride, out_count, wr, wi, scale
-        )
-        if not cursor.advance():
-            break
+    """Transform axis 0 ``B`` lines at a time, in place.
+
+    Adjacent columns of a C-contiguous complex array are one contiguous run,
+    so a ``B``-line block turns each strided gather/scatter into ``B``-wide
+    vector-friendly accesses while the scratch stays in L1/L2.
+    """
+    comptime B = _BLOCK_LINES
+    var desc = DTypeDesc(dtype_code_of_scalar[dt]())
+    var re = empty(List[Int](length=1, fill=B * n), desc)
+    var im = empty(List[Int](length=1, fill=B * n), desc)
+    var rp = re.data_ptr().unsafe_bitcast[Scalar[dt]]()
+    var ip = im.data_ptr().unsafe_bitcast[Scalar[dt]]()
+    var ap = a.data_ptr().unsafe_bitcast[Scalar[dt]]()
+    var factor = Scalar[dt](scale)
+    var c = 0
+    while c + B <= cols:
+        for r in range(n):
+            var off = (r * cols + c) * 2
+            for b in range(B):
+                rp.unsafe_store(b * n + r, ap.unsafe_load(off + 2 * b))
+                ip.unsafe_store(b * n + r, ap.unsafe_load(off + 2 * b + 1))
+        for b in range(B):
+            var rs = re[b * n : b * n + n]
+            var ims = im[b * n : b * n + n]
+            kernel.run[dt](rs, ims)
+        for r in range(n):
+            var off = (r * cols + c) * 2
+            for b in range(B):
+                ap.unsafe_store(off + 2 * b, rp.unsafe_load(b * n + r) * factor)
+                ap.unsafe_store(
+                    off + 2 * b + 1, ip.unsafe_load(b * n + r) * factor
+                )
+        c += B
+    while c < cols:
+        for r in range(n):
+            var off = (r * cols + c) * 2
+            rp.unsafe_store(r, ap.unsafe_load(off))
+            ip.unsafe_store(r, ap.unsafe_load(off + 1))
+        var rs = re[0:n]
+        var ims = im[0:n]
+        kernel.run[dt](rs, ims)
+        for r in range(n):
+            var off = (r * cols + c) * 2
+            ap.unsafe_store(off, rp.unsafe_load(r) * factor)
+            ap.unsafe_store(off + 1, ip.unsafe_load(r) * factor)
+        c += 1
+    keep_alive(a)
+    keep_alive(re)
+    keep_alive(im)
 
 
 def _axis_impl[
@@ -304,20 +404,19 @@ def _axis_impl[
     output_bins: Bool,
 ) raises:
     var desc = DTypeDesc(dtype_code_of_scalar[dt]())
-    var re = empty(List[Int](length=1, fill=n), desc)
-    var im = empty(List[Int](length=1, fill=n), desc)
-    var out_count = (n // 2 + 1) if output_bins else n
     var scale = norm_factor(n, token, inverse)
     if a.size() == 0:
         return
-    if is_power_of_two(n):
-        _axis_loop_pow2[dt](
-            a, target, axis, n, out_count, inverse, scale, re, im
-        )
-    else:
-        _axis_loop_blue[dt](
-            a, target, axis, n, out_count, inverse, scale, re, im
-        )
+    var kernel = ComplexKernel(n, dtype_code_of_scalar[dt](), inverse)
+    if _blocked_axis0_applies(a, target, axis, n, output_bins):
+        _blocked_axis0[dt](a, n, a.shape(1), scale, kernel)
+        return
+    var re = empty(List[Int](length=1, fill=n), desc)
+    var im = empty(List[Int](length=1, fill=n), desc)
+    var out_count = (n // 2 + 1) if output_bins else n
+    _axis_loop[dt](
+        a, target, axis, n, out_count, inverse, scale, re, im, kernel
+    )
 
 
 def execute_axis(

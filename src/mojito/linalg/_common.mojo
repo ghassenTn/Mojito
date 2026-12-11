@@ -667,33 +667,32 @@ def array_all_finite(a: NDArray) raises -> Bool:
     if not work.flags_c():
         work = a.copy()
     var ptr = work.data_ptr()
-    var off = work.offset()
     if code == DTypeCode.FLOAT64:
-        var p = ptr.unsafe_offset(off).unsafe_bitcast[Float64]()
+        var p = ptr.unsafe_bitcast[Float64]()
         for i in range(n):
             if not is_finite_f64(p.unsafe_load(i)):
                 _ = work.size()
                 return False
     elif code == DTypeCode.FLOAT32:
-        var p = ptr.unsafe_offset(off).unsafe_bitcast[Float32]()
+        var p = ptr.unsafe_bitcast[Float32]()
         for i in range(n):
             if not is_finite_f64(Float64(p.unsafe_load(i))):
                 _ = work.size()
                 return False
     elif code == DTypeCode.COMPLEX128:
-        var p = ptr.unsafe_offset(off).unsafe_bitcast[Float64]()
+        var p = ptr.unsafe_bitcast[Float64]()
         for i in range(2 * n):
             if not is_finite_f64(p.unsafe_load(i)):
                 _ = work.size()
                 return False
     elif code == DTypeCode.COMPLEX64:
-        var p = ptr.unsafe_offset(off).unsafe_bitcast[Float32]()
+        var p = ptr.unsafe_bitcast[Float32]()
         for i in range(2 * n):
             if not is_finite_f64(Float64(p.unsafe_load(i))):
                 _ = work.size()
                 return False
     elif code == DTypeCode.FLOAT16:
-        var p = ptr.unsafe_offset(off).unsafe_bitcast[Float16]()
+        var p = ptr.unsafe_bitcast[Float16]()
         for i in range(n):
             if not is_finite_f64(Float64(p.unsafe_load(i))):
                 _ = work.size()
@@ -820,7 +819,7 @@ def copy_mat_in_real[
     """Copy one strided ``m x n`` real slice of ``src`` into contiguous ``dst``.
     """
     comptime itemsize = Int(size_of[dt]())
-    var ptr = src.data_ptr()
+    var ptr = src.buffer_ptr()
     if (
         col_stride == itemsize
         and row_stride == n * itemsize
@@ -859,7 +858,7 @@ def copy_mat_out_real[
     """Copy a contiguous ``m x n`` real buffer into a C-contiguous ``dst`` slice.
     """
     comptime itemsize = Int(size_of[dt]())
-    var ptr = dst.data_ptr()
+    var ptr = dst.buffer_ptr()
     var dp = ptr.unsafe_offset(base_off).unsafe_bitcast[Scalar[dt]]()
     var total = m * n
     comptime W = 32 // itemsize
@@ -887,7 +886,7 @@ def copy_mat_in_complex[
     """Copy one strided ``m x n`` complex slice into interleaved ``dst`` (``2*m*n``).
     """
     comptime itemsize = 2 * Int(size_of[dt]())
-    var ptr = src.data_ptr()
+    var ptr = src.buffer_ptr()
     if (
         col_stride == itemsize
         and row_stride == n * itemsize
@@ -926,7 +925,7 @@ def copy_mat_out_complex[
 ):
     """Copy interleaved complex buffer (``2*m*n``) into C-contiguous ``dst`` slice.
     """
-    var ptr = dst.data_ptr()
+    var ptr = dst.buffer_ptr()
     var dp = ptr.unsafe_offset(base_off).unsafe_bitcast[Scalar[dt]]()
     var total = 2 * m * n
     comptime W = 32 // Int(size_of[dt]())

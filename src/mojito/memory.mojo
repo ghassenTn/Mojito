@@ -49,6 +49,20 @@ comptime DEFAULT_ALIGNMENT = 64
 """Default byte alignment for owned buffers (AVX-512 friendly)."""
 
 
+@always_inline
+def keep_alive[T: AnyType](imm value: T):
+    """Anchor ``value``'s ASAP lifetime until at least this point (zero cost).
+
+    Mojo 1.2 destroys locals immediately after their last tracked use; loading
+    or storing through an untracked raw ``Pointer`` obtained from
+    ``data_ptr()``, ``buffer_ptr()``, or ``ScratchBuf.ptr`` does not extend the
+    owner's lifetime. Calling ``keep_alive(owner)`` after the raw-pointer loop
+    forces Mojo's lifetime pass to place ``__deinit__`` after all raw accesses.
+    """
+    var p = Pointer(to=value)
+    _ = p
+
+
 def is_valid_alignment(alignment: Int) -> Bool:
     """Return whether ``alignment`` is a positive power of two.
 

@@ -1,19 +1,22 @@
-"""Array metadata for mojito (Step 03).
+"""Array metadata for mojito (Step 03; SBO-hardened in v1.3.1).
 
 An :class:`ArrayMeta` is the per-array descriptor that NumPy keeps in every
-``ndarray`` object: dtype, rank, shape, and byte strides.  It is heap-sized by
-rank (``2 * ndim`` machine words) rather than a fixed 64-rank inline array, so an
-``NDArray`` view stays cheap and a rank-0 scalar does not pay for 1 KiB of
-metadata.
+``ndarray`` object: dtype, rank, shape, and byte strides.
 
-Ownership rules
----------------
+Small Buffer Optimization (v1.3.1, frozen for ``ABI_VERSION = 1``)
+------------------------------------------------------------------
 
-* Shape and stride storage is allocated with ``unsafe_alloc`` and freed in
-  ``__deinit__``; the struct is move-only.
-* Distinct arrays and views **never share a mutable** ``ArrayMeta``.  Whenever
-  ``NDArray`` makes a shallow copy or a view it allocates a fresh meta via
-  :meth:`ArrayMeta.copy` and updates only that copy.
+* Ranks ``0 <= ndim <= SBO_NDIM`` (6) store shape and byte strides inline
+  inside ``ArrayMeta`` via fixed-size ``Array[Int, 6]`` buffers with **zero
+  heap allocations** and a no-op destructor.
+* Ranks ``SBO_NDIM < ndim <= MAXDIMS`` (7..64) seamlessly fall back to a single
+  combined heap allocation of ``2 * ndim`` words (``shape[0..ndim)`` followed
+  by ``strides[0..ndim)``) held in a niche-optimized 8-byte
+  ``Optional[Pointer[Int, MutUntrackedOrigin]]``, freed in ``__deinit__``.
+* ``NDArray`` embeds ``ArrayMeta`` directly by value (120 B meta / 144 B
+  ``NDArray``), guaranteeing structurally that distinct arrays and views
+  **never share a mutable** ``ArrayMeta`` while eliminating all metadata heap
+  allocations on views and shallow copies for 0-D..6-D arrays.
 * Strides are always in **bytes**, matching NumPy's ``ndarray.strides``.
 
 Empty and 0-D arrays
@@ -30,7 +33,7 @@ All errors are tagged ``ValueError: ...`` strings, following the convention
 established by the dtype and memory modules.
 """
 
-from std.collections import List
+from std.collections import Array, List, Optional
 from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 
@@ -40,6 +43,9 @@ from mojito.dtype import N_DTYPES, DTypeDesc
 # ---------------------------------------------------------------------------
 # Constants and validation
 # ---------------------------------------------------------------------------
+
+comptime SBO_NDIM = 6
+"""Inline shape/stride rank capacity inside ``ArrayMeta`` (0-D..6-D: 0 allocs)."""
 
 comptime ORDER_C = UInt8(0)
 """C-order (row-major) layout token; matches NumPy's ``order='C'``."""
@@ -101,17 +107,17 @@ def shape_size(imm shape: List[Int]) -> Int:
 
 
 # ---------------------------------------------------------------------------
-# ArrayMeta
+# ArrayMeta (SBO_NDIM = 6, 120 bytes)
 # ---------------------------------------------------------------------------
 
 
 struct ArrayMeta(Deinitable, Movable):
-    """Dtype + shape + byte strides for one array or view.
+    """Dtype + shape + byte strides for one array or view (SBO up to 6-D).
 
-    The low-level constructor allocates zeroed shape/stride arrays and performs
-    no validation; use :meth:`from_shape` or :meth:`from_shape_strides` for
+    The low-level constructor allocates zeroed metadata storage and performs no
+    validation; use :meth:`from_shape` or :meth:`from_shape_strides` for
     checked construction.  ``NDArray`` only builds metas through those checked
-    paths or through :meth:`copy`.
+    paths, SBO direct view builders, or :meth:`copy`.
     """
 
     var dtype: DTypeDesc
@@ -120,33 +126,75 @@ struct ArrayMeta(Deinitable, Movable):
     var ndim: Int
     """Rank in ``[0, 64]``."""
 
-    var shape: Pointer[Int, MutUntrackedOrigin]
-    """Length ``ndim`` (at least one word allocated); element counts."""
+    var _inline_shape: Array[Int, SBO_NDIM]
+    """Inline extents for ``ndim <= SBO_NDIM``."""
 
-    var strides: Pointer[Int, MutUntrackedOrigin]
-    """Length ``ndim`` (at least one word allocated); byte strides."""
+    var _inline_strides: Array[Int, SBO_NDIM]
+    """Inline byte strides for ``ndim <= SBO_NDIM``."""
+
+    var _heap_dims: Optional[Pointer[Int, MutUntrackedOrigin]]
+    """Combined ``2 * ndim`` allocation (shape then strides) iff ``ndim > SBO_NDIM``."""
 
     def __init__(out self, ndim: Int, dtype: DTypeDesc):
-        """Allocate zeroed metadata storage (unchecked, internal)."""
+        """Initialize metadata storage (unchecked, internal; 0 allocs if ``ndim <= 6``).
+        """
         self.dtype = dtype
         self.ndim = ndim
-        self.shape = unsafe_alloc[Int](max(ndim, 1))
-        self.strides = unsafe_alloc[Int](max(ndim, 1))
-        for i in range(max(ndim, 0)):
-            self.shape.unsafe_store(i, 0)
-            self.strides.unsafe_store(i, 0)
+        self._inline_shape = Array[Int, SBO_NDIM](fill=0)
+        self._inline_strides = Array[Int, SBO_NDIM](fill=0)
+        if ndim > SBO_NDIM:
+            var buf = unsafe_alloc[Int](2 * ndim)
+            for i in range(2 * ndim):
+                buf.unsafe_store(i, 0)
+            self._heap_dims = Optional(buf)
+        else:
+            self._heap_dims = None
 
     def __init__(out self, *, deinit move: Self):
         """Transfer metadata ownership from ``move``."""
         self.dtype = move.dtype
         self.ndim = move.ndim
-        self.shape = move.shape
-        self.strides = move.strides
+        self._inline_shape = move._inline_shape^
+        self._inline_strides = move._inline_strides^
+        self._heap_dims = move._heap_dims
 
     def __deinit__(deinit self):
-        """Release shape and stride storage."""
-        self.shape.unsafe_free()
-        self.strides.unsafe_free()
+        """Release heap fallback storage if ``ndim > SBO_NDIM`` (no-op for SBO).
+        """
+        if case .Some(buf) = self._heap_dims:
+            buf.unsafe_free()
+
+    # -- element accessors ------------------------------------------------
+
+    @always_inline
+    def shape_at(self, axis: Int) -> Int:
+        """Extent of ``axis`` (caller must pass a valid axis)."""
+        if case .Some(buf) = self._heap_dims:
+            return buf.unsafe_load(axis)
+        return self._inline_shape[axis]
+
+    @always_inline
+    def stride_at(self, axis: Int) -> Int:
+        """Byte stride of ``axis`` (caller must pass a valid axis)."""
+        if case .Some(buf) = self._heap_dims:
+            return buf.unsafe_load(self.ndim + axis)
+        return self._inline_strides[axis]
+
+    @always_inline
+    def set_shape_at(mut self, axis: Int, value: Int):
+        """Set extent of ``axis`` (caller must pass a valid axis)."""
+        if case .Some(buf) = self._heap_dims:
+            buf.unsafe_store(axis, value)
+        else:
+            self._inline_shape[axis] = value
+
+    @always_inline
+    def set_stride_at(mut self, axis: Int, value: Int):
+        """Set byte stride of ``axis`` (caller must pass a valid axis)."""
+        if case .Some(buf) = self._heap_dims:
+            buf.unsafe_store(self.ndim + axis, value)
+        else:
+            self._inline_strides[axis] = value
 
     # -- construction -----------------------------------------------------
 
@@ -204,10 +252,16 @@ struct ArrayMeta(Deinitable, Movable):
             raise Error(
                 String("TypeError: invalid dtype code ", Int(dtype.code.value))
             )
-        var result = Self(len(shape), dtype)
-        for i in range(len(shape)):
-            result.shape.unsafe_store(i, shape[i])
-            result.strides.unsafe_store(i, strides[i])
+        var ndim = len(shape)
+        var result = Self(ndim, dtype)
+        if case .Some(buf) = result._heap_dims:
+            for i in range(ndim):
+                buf.unsafe_store(i, shape[i])
+                buf.unsafe_store(ndim + i, strides[i])
+        else:
+            for i in range(ndim):
+                result._inline_shape[i] = shape[i]
+                result._inline_strides[i] = strides[i]
         return result^
 
     @staticmethod
@@ -219,54 +273,50 @@ struct ArrayMeta(Deinitable, Movable):
         """Contiguous metadata construction; caller has validated everything."""
         var ndim = len(shape)
         var result = Self(ndim, dtype)
-        for i in range(ndim):
-            result.shape.unsafe_store(i, shape[i])
-
         var size = 1
         for i in range(ndim):
-            size *= shape[i]
+            var extent = shape[i]
+            result.set_shape_at(i, extent)
+            size *= extent
 
         if size == 0:
-            # NumPy's fresh empty/zeros arrays use all-zero strides.
-            for i in range(ndim):
-                result.strides.unsafe_store(i, 0)
+            # NumPy's fresh empty/zeros arrays use all-zero strides (already 0).
             return result^
 
         var stride = Int(dtype.itemsize)
         if order == ORDER_C:
             for i in range(ndim - 1, -1, -1):
-                result.strides.unsafe_store(i, stride)
+                result.set_stride_at(i, stride)
                 stride *= shape[i]
         else:
             for i in range(ndim):
-                result.strides.unsafe_store(i, stride)
+                result.set_stride_at(i, stride)
                 stride *= shape[i]
         return result^
 
     # -- queries ----------------------------------------------------------
 
+    @always_inline
     def size(self) -> Int:
         """Number of elements (1 for 0-D, 0 for any zero-size shape)."""
         var result = 1
-        for i in range(self.ndim):
-            result *= self.shape.unsafe_load(i)
+        if case .Some(buf) = self._heap_dims:
+            for i in range(self.ndim):
+                result *= buf.unsafe_load(i)
+        else:
+            for i in range(self.ndim):
+                result *= self._inline_shape[i]
         return result
 
+    @always_inline
     def itemsize(self) -> Int:
         """Element size in bytes."""
         return Int(self.dtype.itemsize)
 
+    @always_inline
     def nbytes(self) -> Int:
         """Logical data size in bytes (``size * itemsize``)."""
         return self.size() * self.itemsize()
-
-    def shape_at(self, axis: Int) -> Int:
-        """Extent of ``axis`` (caller must pass a valid axis)."""
-        return self.shape.unsafe_load(axis)
-
-    def stride_at(self, axis: Int) -> Int:
-        """Byte stride of ``axis`` (caller must pass a valid axis)."""
-        return self.strides.unsafe_load(axis)
 
     # -- contiguity (exact NumPy 2.5.5 rules) -----------------------------
 
@@ -281,9 +331,9 @@ struct ArrayMeta(Deinitable, Movable):
             return True
         var expected = self.itemsize()
         for i in range(self.ndim - 1, -1, -1):
-            var extent = self.shape.unsafe_load(i)
+            var extent = self.shape_at(i)
             if extent != 1:
-                if self.strides.unsafe_load(i) != expected:
+                if self.stride_at(i) != expected:
                     return False
                 expected *= extent
         return True
@@ -294,9 +344,9 @@ struct ArrayMeta(Deinitable, Movable):
             return True
         var expected = self.itemsize()
         for i in range(self.ndim):
-            var extent = self.shape.unsafe_load(i)
+            var extent = self.shape_at(i)
             if extent != 1:
-                if self.strides.unsafe_load(i) != expected:
+                if self.stride_at(i) != expected:
                     return False
                 expected *= extent
         return True
@@ -318,10 +368,10 @@ struct ArrayMeta(Deinitable, Movable):
         var low = offset
         var high = offset + itemsize
         for i in range(self.ndim):
-            var extent = self.shape.unsafe_load(i)
+            var extent = self.shape_at(i)
             if extent <= 1:
                 continue
-            var stride = self.strides.unsafe_load(i)
+            var stride = self.stride_at(i)
             var span = (extent - 1) * stride
             if span < 0:
                 low += span
@@ -349,7 +399,7 @@ struct ArrayMeta(Deinitable, Movable):
                 )
             )
         for i in range(self.ndim):
-            if self.shape.unsafe_load(i) < 0:
+            if self.shape_at(i) < 0:
                 raise Error(
                     String(
                         "ValueError: ArrayMeta negative dimension at axis ",
@@ -358,11 +408,17 @@ struct ArrayMeta(Deinitable, Movable):
                 )
 
     def copy(self) -> Self:
-        """Deep-copy dtype/shape/strides into fresh storage (fresh meta)."""
+        """Deep-copy dtype/shape/strides into fresh storage (0 allocs if ``ndim <= 6``).
+        """
         var result = Self(self.ndim, self.dtype)
-        for i in range(self.ndim):
-            result.shape.unsafe_store(i, self.shape.unsafe_load(i))
-            result.strides.unsafe_store(i, self.strides.unsafe_load(i))
+        if case .Some(dst) = result._heap_dims:
+            if case .Some(src) = self._heap_dims:
+                for i in range(2 * self.ndim):
+                    dst.unsafe_store(i, src.unsafe_load(i))
+        else:
+            for i in range(self.ndim):
+                result._inline_shape[i] = self._inline_shape[i]
+                result._inline_strides[i] = self._inline_strides[i]
         return result^
 
     def copy_with_order(self, order: UInt8) -> Self:
@@ -373,21 +429,19 @@ struct ArrayMeta(Deinitable, Movable):
         """
         var result = Self(self.ndim, self.dtype)
         for i in range(self.ndim):
-            result.shape.unsafe_store(i, self.shape.unsafe_load(i))
+            result.set_shape_at(i, self.shape_at(i))
 
         var size = self.size()
         if size == 0:
-            for i in range(self.ndim):
-                result.strides.unsafe_store(i, 0)
             return result^
 
         var stride = self.itemsize()
         if order == ORDER_C:
             for i in range(self.ndim - 1, -1, -1):
-                result.strides.unsafe_store(i, stride)
-                stride *= self.shape.unsafe_load(i)
+                result.set_stride_at(i, stride)
+                stride *= self.shape_at(i)
         else:
             for i in range(self.ndim):
-                result.strides.unsafe_store(i, stride)
-                stride *= self.shape.unsafe_load(i)
+                result.set_stride_at(i, stride)
+                stride *= self.shape_at(i)
         return result^

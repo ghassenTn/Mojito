@@ -11,7 +11,8 @@ from mojito.linalg._common import (
     SVDResult,
     SlogdetResult,
 )
-from mojito.linalg._eig import eig, eigh, eigvals, eigvalsh
+from mojito.linalg._eig import eig, eigvals
+from mojito.linalg._eigh import eigh, eigvalsh
 from mojito.linalg._lu import det, inv, slogdet, solve
 from mojito.linalg._norms import cond, matrix_norm, norm, vector_norm
 from mojito.linalg._qr import qr, qr_r, qr_raw

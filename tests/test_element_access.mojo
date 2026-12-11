@@ -219,7 +219,7 @@ def _make_strided(
     var meta = ArrayMeta.from_shape_strides(shape, strides, dtype)
     return NDArray.unsafe_from_parts(
         ArcPointer(buffer^),
-        ArcPointer(meta^),
+        meta^,
         offset=offset,
         flags=WRITEABLE,
     )
