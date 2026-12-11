@@ -76,20 +76,21 @@ struct IndexArrayRef(ImplicitlyCopyable, Movable):
 
     ``indexing.mojo`` deliberately does not import ``array.mojo`` (the latter
     imports this module), so an advanced-index descriptor stores the array's
-    shared handles directly.  ``NDArray`` converts to/from this reference in
-    ``array.mojo``; copying the reference only bumps the two ``ArcPointer``
-    counts, exactly like an ``NDArray`` shallow copy.
+    shared buffer handle and inline SBO metadata directly.  ``NDArray``
+    converts to/from this reference in ``array.mojo``; copying bumps the
+    ``Buffer`` refcount and copies the inline ``ArrayMeta`` with zero heap
+    allocations for ``ndim <= 6``.
     """
 
     var buffer: ArcPointer[Buffer]
-    var meta: ArcPointer[ArrayMeta]
+    var meta: ArrayMeta
     var offset: Int
     var flags: UInt8
 
     def __init__(
         out self,
         var buffer: ArcPointer[Buffer],
-        var meta: ArcPointer[ArrayMeta],
+        var meta: ArrayMeta,
         offset: Int,
         flags: UInt8,
     ):
@@ -100,7 +101,7 @@ struct IndexArrayRef(ImplicitlyCopyable, Movable):
 
     def __init__(out self, *, copy: Self):
         self.buffer = copy.buffer.copy()
-        self.meta = ArcPointer(copy.meta[].copy())
+        self.meta = copy.meta.copy()
         self.offset = copy.offset
         self.flags = copy.flags
 

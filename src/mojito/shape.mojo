@@ -21,7 +21,6 @@ default unchecked behaviour.
 
 from std.collections import List
 from std.memory import ArcPointer, Pointer
-from std.memory.alloc import unsafe_alloc
 
 from mojito.array import (
     ALIGNED,
@@ -31,6 +30,7 @@ from mojito.array import (
     _contiguous_view_strides,
     _flags_preserving_copy,
     _raise_invalid_cast,
+    buffers_overlap,
 )
 from mojito.casting import copy_pair
 from mojito.dtype import (
@@ -47,11 +47,12 @@ from mojito.iteration import (
     shape_text,
     try_broadcast_shapes,
 )
-from mojito.memory import Buffer
+from mojito.memory import Buffer, keep_alive
 from mojito.meta import (
     ArrayMeta,
     ORDER_C,
     ORDER_F,
+    SBO_NDIM,
     order_name,
     shape_size,
 )
@@ -105,7 +106,7 @@ def _new_owned(
     var buffer = Buffer(unsafe_nbytes=shape_size(shape) * Int(dtype.itemsize))
     return NDArray(
         buffer=ArcPointer(buffer^),
-        meta=ArcPointer(meta^),
+        meta=meta^,
         offset=0,
         flags=WRITEABLE | OWNDATA | ALIGNED,
     )
@@ -350,6 +351,55 @@ def reshape(
     var fortran = token == "F"
     if token == "A":
         fortran = array.flags_f() and not array.flags_c()
+
+    # SBO zero-alloc fast path: when newshape fits inline (<= SBO_NDIM),
+    # contains no negative dimension, and either matches shape identically or
+    # reshapes an already-contiguous array in the requested order.
+    var new_ndim = len(newshape)
+    if new_ndim <= SBO_NDIM:
+        var same_shape = new_ndim == array.ndim()
+        var has_neg = False
+        var prod = 1
+        for axis in range(new_ndim):
+            var d = newshape[axis]
+            if d < 0:
+                has_neg = True
+                same_shape = False
+                break
+            if same_shape and d != array.shape(axis):
+                same_shape = False
+            prod *= d
+        if same_shape:
+            return array._new_view_meta(
+                array._meta.copy(), array.offset(), array.flags_writeable()
+            )
+        if (
+            not has_neg
+            and prod == array.size()
+            and (
+                (not fortran and array.flags_c())
+                or (fortran and array.flags_f())
+            )
+        ):
+            var meta = ArrayMeta(new_ndim, array.dtype())
+            var step = array.itemsize()
+            if fortran:
+                for axis in range(new_ndim):
+                    var d = newshape[axis]
+                    meta.set_shape_at(axis, d)
+                    meta.set_stride_at(axis, step)
+                    if d != 0:
+                        step *= d
+            else:
+                for axis in range(new_ndim - 1, -1, -1):
+                    var d = newshape[axis]
+                    meta.set_shape_at(axis, d)
+                    meta.set_stride_at(axis, step)
+                    if d != 0:
+                        step *= d
+            return array._new_view_meta(
+                meta^, array.offset(), array.flags_writeable()
+            )
 
     var old_shape = _copy_shape(array)
     var old_strides = _copy_strides(array)
@@ -878,16 +928,9 @@ def _copy_window(
         return
     var src_strides = _copy_strides(src)
 
-    # ``copy_pair`` takes raw pointers, so the window geometry must outlive the
-    # call.  A local ``ArrayMeta`` would be destroyed by Mojo's ASAP
-    # destruction right after its pointers are passed along.
-    var ndim = len(window_shape)
-    var dst_shape = unsafe_alloc[Int](max(ndim, 1))
-    var dst_strides = unsafe_alloc[Int](max(ndim, 1))
-    for axis in range(ndim):
-        dst_shape.unsafe_store(axis, window_shape[axis])
-        dst_strides.unsafe_store(axis, window_strides[axis])
-
+    var dst_meta = ArrayMeta.from_shape_strides(
+        window_shape, window_strides, result.dtype()
+    )
     copy_pair(
         src.dtype().code,
         result.dtype().code,
@@ -896,23 +939,19 @@ def _copy_window(
         src_strides,
         result._buffer[].ptr,
         dst_offset,
-        dst_shape,
-        dst_strides,
-        ndim,
+        dst_meta,
         src.dtype() == result.dtype(),
     )
-
-    dst_shape.unsafe_free()
-    dst_strides.unsafe_free()
+    keep_alive(src)
+    keep_alive(result)
 
 
 def _concatenate_overlaps(
     imm arrays: List[NDArray], candidate: NDArray
 ) -> Bool:
-    """True when any input shares ``candidate``'s buffer (Amendment A1)."""
-    var ptr = candidate._buffer[].ptr
+    """True when any input overlaps ``candidate`` (Amendment A1)."""
     for i in range(len(arrays)):
-        if arrays[i]._buffer[].ptr == ptr:
+        if buffers_overlap(arrays[i], candidate):
             return True
     return False
 
@@ -1448,14 +1487,12 @@ def _repeat_impl(
     for i in range(ax):
         n_outer *= work.shape(i)
 
+    var src_ptr = work._buffer[].ptr
     var dst_ptr = result._buffer[].ptr
     var chunk = nel * work.itemsize()
     var src_axis_start = work.offset()
     var dst_axis_start = result.offset()
     for outer in range(n_outer):
-        # Read ``work`` directly (not just a hoisted raw pointer): Mojo's ASAP
-        # destruction would otherwise free a locally-owned materialized copy
-        # before the loop finishes reading it.
         var src_off = src_axis_start + outer * n * chunk
         var dst_off = dst_axis_start + outer * total * chunk
         for i in range(n):
@@ -1464,10 +1501,12 @@ def _repeat_impl(
                 for b in range(chunk):
                     dst_ptr.unsafe_store(
                         dst_off + b,
-                        work._buffer[].ptr.unsafe_load(src_off + b),
+                        src_ptr.unsafe_load(src_off + b),
                     )
                 dst_off += chunk
             src_off += chunk
+    keep_alive(work)
+    keep_alive(result)
     return result^
 
 
@@ -1541,6 +1580,8 @@ def _keep_order_copy(array: NDArray) raises -> NDArray:
                 break
             index[axis] = 0
             axis -= 1
+    keep_alive(array)
+    keep_alive(result)
     return result^
 
 

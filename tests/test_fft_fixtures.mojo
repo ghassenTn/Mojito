@@ -577,11 +577,11 @@ def _run_window_case(ref fixture_case: FixtureCase, index: Int) raises:
 # ---------------------------------------------------------------------------
 
 
-def test_golden_fixtures() raises:
-    var fixtures = load_fixtures("tests/fixtures/step17.txt")
+def _run_fixture_file(path: String, minimum: Int) raises:
+    var fixtures = load_fixtures(path)
     assert_true(
-        len(fixtures.cases) >= 2500,
-        String("step17 fixture case count ", len(fixtures.cases)),
+        len(fixtures.cases) >= minimum,
+        String(path, " fixture case count ", len(fixtures.cases)),
     )
     var counts = List[Int](length=6, fill=0)
     for index in range(len(fixtures.cases)):
@@ -611,6 +611,14 @@ def test_golden_fixtures() raises:
     assert_true(counts[2] > 0, "shift cases missing")
     assert_true(counts[3] > 0, "frequency cases missing")
     assert_true(counts[4] > 0, "window cases missing")
+
+
+def test_golden_fixtures() raises:
+    _run_fixture_file("tests/fixtures/step17.txt", 2500)
+
+
+def test_v14_packed_fixtures() raises:
+    _run_fixture_file("tests/fixtures/step21.txt", 300)
 
 
 def main() raises:

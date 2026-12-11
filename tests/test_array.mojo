@@ -312,11 +312,9 @@ def test_view_against_oracle() raises:
         assert_false(view.flags_owndata(), args)
         assert_equal(view.offset(), base.offset(), args)
         assert_equal(Int(view._buffer[].ptr), Int(base._buffer[].ptr), args)
-        # Fresh per-view metadata, shared buffer refcount 2.  Check the
-        # shared count first: reading ``base._meta`` may be its last use.
+        # Inline per-view metadata (never shared), shared buffer refcount 2.
         assert_equal(Int(base._buffer.count()), 2, args)
-        assert_equal(Int(base._meta.count()), 1, args)
-        assert_equal(Int(view._meta.count()), 1, args)
+        assert_equal(base._meta.ndim, view._meta.ndim, args)
     assert_equal(seen, 72)
 
 
@@ -489,8 +487,8 @@ def test_meta_contiguity_and_bounds_edges() raises:
     # copy() must not alias shape/stride storage.
     var original = ArrayMeta.from_shape(shape_23, dt, ORDER_C)
     var duplicate = original.copy()
-    original.shape.unsafe_store(0, 99)
-    original.strides.unsafe_store(0, -24)
+    original.set_shape_at(0, 99)
+    original.set_stride_at(0, -24)
     assert_equal(duplicate.shape_at(0), 2)
     assert_equal(duplicate.shape_at(1), 3)
     assert_equal(duplicate.stride_at(0), 24)
@@ -553,7 +551,7 @@ def test_meta_validation_edges() raises:
     assert_true(caught)
 
     var bad_dim = ArrayMeta.from_shape(shape_23, dt)
-    bad_dim.shape.unsafe_store(1, -7)
+    bad_dim.set_shape_at(1, -7)
     caught = False
     try:
         bad_dim.validate()
@@ -576,8 +574,7 @@ def test_view_shares_data_and_owns_fresh_meta() raises:
 
     assert_equal(Int(base._buffer[].ptr), Int(view._buffer[].ptr))
     assert_equal(base.offset(), view.offset())
-    assert_equal(Int(base._meta.count()), 1)
-    assert_equal(Int(view._meta.count()), 1)
+    assert_equal(base._meta.ndim, view._meta.ndim)
 
     var view_ptr = view.data_ptr()
     view_ptr.unsafe_store(3, UInt8(0x77))
@@ -590,7 +587,7 @@ def test_view_shares_data_and_owns_fresh_meta() raises:
     var owner = empty(shape, dt)
     var implicit = owner
     assert_false(implicit.flags_owndata())
-    assert_equal(Int(implicit._meta.count()), 1)
+    assert_equal(owner._meta.ndim, implicit._meta.ndim)
     assert_equal(Int(owner._buffer[].ptr), Int(implicit._buffer[].ptr))
     var implicit_ptr = implicit.data_ptr()
     implicit_ptr.unsafe_store(5, UInt8(0x44))
@@ -659,7 +656,7 @@ def test_deep_copy_of_strided_view() raises:
     # Valid negative-stride view: bounds [0, 56) with offset 16.
     var strided = NDArray.unsafe_from_parts(
         ArcPointer(raw^),
-        ArcPointer(meta^),
+        meta^,
         offset=16,
         flags=WRITEABLE | ALIGNED,
     )
@@ -819,7 +816,7 @@ def test_unsafe_from_parts_rejects_invariant_violations() raises:
     try:
         var arr = NDArray.unsafe_from_parts(
             ArcPointer(small^),
-            ArcPointer(meta_small^),
+            meta_small^,
             flags=WRITEABLE | ALIGNED,
         )
         assert_equal(arr.nbytes(), 48)
@@ -839,7 +836,7 @@ def test_unsafe_from_parts_rejects_invariant_violations() raises:
     try:
         var arr = NDArray.unsafe_from_parts(
             ArcPointer(raw_negative^),
-            ArcPointer(meta_negative^),
+            meta_negative^,
             offset=0,
             flags=WRITEABLE | ALIGNED,
         )
@@ -856,7 +853,7 @@ def test_unsafe_from_parts_rejects_invariant_violations() raises:
     try:
         var arr = NDArray.unsafe_from_parts(
             ArcPointer(raw_owned^),
-            ArcPointer(meta_owned^),
+            meta_owned^,
             offset=8,
             flags=WRITEABLE | ALIGNED | UInt8(2),
         )
@@ -877,7 +874,7 @@ def test_unsafe_from_parts_rejects_invariant_violations() raises:
     try:
         var arr = NDArray.unsafe_from_parts(
             ArcPointer(raw_misaligned^),
-            ArcPointer(meta_misaligned^),
+            meta_misaligned^,
             flags=WRITEABLE | ALIGNED,
         )
         assert_equal(arr.ndim(), 2)
@@ -894,7 +891,7 @@ def test_unsafe_from_parts_rejects_invariant_violations() raises:
     try:
         var arr = NDArray.unsafe_from_parts(
             ArcPointer(raw_empty^),
-            ArcPointer(meta_empty^),
+            meta_empty^,
             offset=1,
             flags=WRITEABLE | ALIGNED,
         )
@@ -934,11 +931,11 @@ def _exercise_lifetimes(
     assert_equal(base_probe.unsafe_load(0), 0)
     assert_equal(deep_probe.unsafe_load(0), 0)
 
-    # Every view/shallow copy owns fresh metadata and no data ownership.
-    assert_equal(Int(base._meta.count()), 1)
-    assert_equal(Int(view._meta.count()), 1)
-    assert_equal(Int(view_of_view._meta.count()), 1)
-    assert_equal(Int(holder[0]._meta.count()), 1)
+    # Every view/shallow copy owns inline metadata by value and no data ownership.
+    assert_equal(base._meta.ndim, 2)
+    assert_equal(view._meta.ndim, 2)
+    assert_equal(view_of_view._meta.ndim, 2)
+    assert_equal(holder[0]._meta.ndim, 2)
     assert_false(view.flags_owndata())
     assert_false(view_of_view.flags_owndata())
     assert_false(holder[0].flags_owndata())

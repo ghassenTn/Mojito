@@ -1,13 +1,16 @@
-# Known Divergences — `mojito` v1.1.0 vs. NumPy 2.5.5
+# Known Divergences — `mojito` v1.4.0 vs. NumPy 2.5.5
 
 **Oracle:** NumPy 2.5.5 / CPython 3.14.0, x86-64 Linux (AVX2)
-**Port:** `mojito` v1.1.0 on Mojo 1.2.0
-**Audited:** 2026-12-09 (v1.1 FFT/windows audit; v1.0 registry audited 2026-12-07)
+**Port:** `mojito` v1.4.0 (`ABI_VERSION = 1`, frozen) on Mojo 1.2.0
+**Audited:** 2026-12-10 (v1.4.0 packed-real/mixed-radix FFT & binary I/O release; v1.0–v1.3.1 registries reconciled)
 
 This is the consolidated registry of every known difference between the port and
 NumPy. Anything **not** listed here is expected to match NumPy exactly: dtype,
 shape, strides, offsets, flags, raw bytes, and error text, as checked by
-17,886 differential fixture cases in `tests/fixtures/`.
+24,134 differential fixture cases in `tests/fixtures/` (`step00.txt..step21.txt`,
+18 files, plus the 187-entry binary I/O manifest in `tests/fixtures/io/`),
+the bidirectional NumPy 2.5.5 binary I/O cross-oracle, and 276/276 benchmark
+checksum verifications.
 
 Each entry is tagged with its kind:
 
@@ -46,7 +49,7 @@ The source column refers to the implementation step that introduced the entry.
 | 1.17 | `where` with 1 argument | Only the 3-argument `where(cond, x, y)` exists. The 1-argument form is `nonzero`. | API | Step 13 |
 | 1.18 | `asarray(..., ndmin=)` | Accepted as a convenience extension. NumPy 2.5.5's `asarray` has no `ndmin`. | API | Step 11 |
 | 1.19 | `abs(a)` can raise | `abs(NDArray)` cannot raise, because `Absable.__abs__` is non-raising. An allocation failure aborts instead. | API | Step 08 |
-| 1.20 | Print options are module state | Stored in process environment variables (`MOJITO_PRINT_*`), because Mojo 1.2 has no mutable module globals. `get_/set_/reset_printoptions` work normally. `formatter=` and `legacy=` are not ported. | API / SCOPE | Step 12 |
+| 1.20 | Print options are module state | Stored in process environment variables (`MOJITO_PRINT_*`) via libc `setenv`/`unsetenv`/`getenv`, because Mojo 1.2 has no mutable module globals. `get_/set_/reset_printoptions` work normally; `formatter=` and `legacy=` are not ported. **Thread-safety caveat:** POSIX `setenv`/`unsetenv`/`getenv` mutate process-global `environ` and are **MT-Unsafe (`const:env`)** — safe under `v1.x`'s single-threaded model, but callers requiring thread-safe formatting should pass explicit `PrintOptions` to `array_str`/`array_repr`. Scheduled in **v2.0** (alongside multithreading) for replacement by a thread-safe `PrintContext` / atomic-guarded option table. | API / SCOPE | Steps 12, 20 |
 
 ---
 
@@ -65,13 +68,13 @@ The source column refers to the implementation step that introduced the entry.
 | 2.9 | `maximum`/`minimum`/`fmax`/`fmin` signed-zero ties and NaN payloads | Reproduce the oracle host's AVX2 loop split (32-byte vectors, scalar tails, scalar-only float16). NumPy's own output depends on the loop path. A different SIMD ISA would need regenerated fixtures. | NUMERIC | Step 07 |
 | 2.10 | Pairwise summation order | Contiguous f32/f64/complex `sum`/`mean` use NumPy's exact pairwise tree (8 accumulators, 128-element blocks), so results match **bit for bit**. Float16 multi-axis reductions and F-order reductions over a non-`None` axis are compared with a 4 / 2 ULP allowance, because NumPy's accumulation order there depends on its iterator layout. | NUMERIC | Steps 09, 15 |
 | 2.11 | Complex `mean`/`var` division | Ports NumPy's `rat`/`scl` complex division loop rather than dividing component-wise. Differences are ≤ 1 ULP on large complex128 means. | NUMERIC | Step 09 |
-| 2.12 | `partition` / `argpartition` | Implemented by **fully sorting** each lane. Every `kth` element is correct and the partition rule (`<=` on the left, `>=` on the right) holds. The order of the other elements can differ from NumPy's introselect permutation, which NumPy leaves unspecified. | NUMERIC | Step 14 |
-| 2.13 | `sort` tie order for `kind="quicksort"`/`"heapsort"` | Every `kind` uses a stable sort. NumPy leaves the tie order unspecified for these kinds, so this is valid. Only `stable`/`mergesort` tie order is pinned by fixtures. | NUMERIC | Step 14 |
+| 2.12 | `partition` / `argpartition` | Uses **$O(n)$ Introselect** (median-of-3 Hoare quickselect with iterative BFPRT median-of-medians fallback and `<= 16` insertion-sort cutoff, plus sorted/deduped multi-`kth` checkpoints). Every `kth` element is placed in its exact sorted position and the partition invariant (`<=` on the left, `>=` on the right) holds; non-`kth` element order is unspecified in NumPy and may differ from NumPy's permutation for `n > 16`. | NUMERIC | Steps 14, 20 |
+| 2.13 | `sort` / `argsort` tie order for `kind="quicksort"`/`"heapsort"` | Dispatches per `kind`: **Introsort** (`"quick"`/`None`), **Timsort** (`"stable"`/`"merge"`), and **Heapsort** (`"heap"`), with exact NumPy 2.5.5 NaN-last / `-0.0 == +0.0` / partial-NaN complex ordering (`finite < (finite_re, nan_im) < (nan_re, *)`). Only `"stable"`/`"mergesort"` guarantee tie preservation; `"quicksort"` and `"heapsort"` leave tie order unspecified, matching NumPy. | NUMERIC | Steps 14, 20 |
 | 2.14 | `searchsorted(..., sorter=)` out-of-range sorter values | Raises a tagged `IndexError`. NumPy does not check bounds here (undefined behaviour). | DELIBERATE (safety) | Step 14 |
 | 2.15 | `as_strided` | Validates the view's byte bounds against the buffer and raises NumPy's own out-of-bounds message. NumPy's unchecked default can create views outside the allocation. | DELIBERATE (safety) | Step 10 |
 | 2.16 | `unsafe_from_span` | Rejects geometry that would read outside `[0, nbytes)`. The caller must keep the span alive. | DELIBERATE (safety) | Steps 02, 11 |
 | 2.17 | `where=` mask dtype | Requires a safe cast to `bool` and reproduces NumPy's exact safe-cast error. Truthy integer masks are rejected, as in NumPy. | NUMERIC (parity note) | Step 08 |
-| 2.18 | Same-buffer overlap detection (`out=`, `copyto`, assignment) | Compares buffer identity plus offset and strides (A1). Two different `Buffer`s that alias the same memory through `unsafe_from_span` are not detected. | DELIBERATE | Steps 05, 07 |
+| 2.18 | Same-buffer & external-span overlap detection (`out=`, `where=`, `copyto`, assignment) | **Resolved in v1.3.1:** unified `buffers_overlap` and public `may_share_memory` fast-exit in $O(1)$ for distinct owned heap buffers and otherwise perform exact half-open unsigned byte-interval intersection `[lo_a, hi_a) & [lo_b, hi_b)`, protecting both shared `Buffer` views and aliased `unsafe_from_span` buffers (as well as `where=` vs `out=` aliasing in ufuncs) while allowing disjoint slices (`x[50:] = x[:50]`) to run directly without temporaries. | DELIBERATE (safety) | Steps 05, 07, 20 |
 | 2.19 | `matmul` with an incompatible `out=` batch shape | Rejected with a tagged `ValueError` from `copyto`. NumPy's rarer gufunc messages (`output operand requires a reduction`, `non-broadcastable output operand`) are not reproduced word for word. Core-dimension, read-only and cast errors match exactly. | NUMERIC (error text) | Step 14 |
 | 2.20 | Array-valued `linspace` default dtype | Computes in float64. NumPy would infer `float16`/`float32`/`complex64` from same-typed array bounds. Passing `dtype=` explicitly matches NumPy. `geomspace` takes scalar bounds only. | SCOPE | Step 11 |
 | 2.21 | Complex `floor_divide`/`remainder`/bitwise and complex `floor`/`ceil`/`trunc`/`cbrt`/`fabs`/`signbit`/`deg2rad`/`rad2deg` | Not supported, the same as NumPy. They raise NumPy's exact `TypeError`/`UFuncTypeError` text. | parity note | Steps 07, 08 |
@@ -98,26 +101,27 @@ and the promotion and casting tables cover all 14×14 pairs.
 
 ### 3.3 Execution model
 
-| Topic | v1 | v2 hook |
+| Topic | v1.3.1 (frozen `ABI_VERSION = 1`) | v1.4.0 / v2.0 hook |
 |---|---|---|
-| Threading | Single-threaded. SIMD kernels only, no `parallelize`. | Split the outer loops of the iteration engine (`src/mojito/iteration.mojo`), the reduction drivers (`reduce.mojo`) and the matmul row loop (`linalg.mojo`) across workers. A1 overlap staging must stay serial. |
-| BLAS | Pure-Mojo register-blocked i-k-j `matmul`/`dot`. f64 256² takes 1.80 ms, which is 2.7–2.9× slower than single-threaded OpenBLAS (f32: 4.4×). | Optional OpenBLAS/MKL binding behind `external_call`, selected for contiguous f32/f64 inputs above a size threshold. Keep the pure-Mojo kernel as the fallback, because it fixes the per-element addition order used by the fixtures. |
-| Sorting | Stable insertion sort: **O(n²) per lane** (see 3.4). | O(n log n) stable merge sort (or timsort) for `sort`/`argsort`, and introselect for `partition`. A stable sort gives byte-identical output for the stable kinds, so the existing fixtures still apply. |
-| Vector transcendentals | Scalar libm (`exp`, `log`, trig, …). | A vector-math library that meets ≤ 2 ULP (SLEEF-class) for `exp`/`log`/`sin`/`cos`. |
-| Warnings | None emitted. | A process-wide warning callback (`ComplexWarning`, divide/invalid/overflow `RuntimeWarning`) plus an `errstate`-style context. |
-| Modules | `mojito.fft` (18 transforms/helpers) and the top-level windows are implemented in v1.1.0. `numpy.random`, `numpy.polynomial`, and `numpy.linalg` decompositions (`inv`, `solve`, `eig`, `svd`, …) are deferred. | New sibling modules under `src/mojito/` built on `NDArray` + `iteration.mojo`. Most important next: random number generation and an STFT. |
+| Threading | Single-threaded. SIMD kernels only, no `parallelize`. | **v2.0:** Split outer loops of `iteration.mojo`, `reduce.mojo`, and `linalg/` across workers (keeping A1 overlap staging serial) and replace `MOJITO_PRINT_*` `setenv`/`getenv` with a thread-safe `PrintContext`. |
+| BLAS / LAPACK | Pure-Mojo BLIS AVX2/FMA Level-3 engine (`4×12` f64 ~55 GFLOP/s, `6×16` f32 ~113 GFLOP/s; matches single-threaded OpenBLAS through $N = 512$, 1.06× at $N = 1024$) + full LAPACK-grade `mojito.linalg` across 13 acyclic modules. Zero external C/Fortran dependencies. | **v2.0:** Optional OpenBLAS/MKL FFI binding behind `external_call` for very large matrices and multi-shift `DLAQR0` for `eig` at $N \ge 1024$, keeping the pure-Mojo kernels as default/fallback. |
+| Sorting | **$O(n \log n)$ Introsort / Timsort / Heapsort** (`sort`/`argsort`), **$O(n)$ Introselect** with iterative BFPRT median-of-medians fallback (`partition`/`argpartition`), and **$O(1)$-extra-space** `searchsorted` (`sorter=None`). Timsort runs at **1.03×** of NumPy 2.5.5 at $N = 100,000$. | Optional AVX2 vectorized sorting network (`x86-simd-sort`-class) for contiguous `f32`/`f64`/`i32`/`i64` lanes in `quicksort`. |
+| Vector transcendentals | Scalar libm (`exp`, `log`, trig, …) preserving ≤ 2 ULP accuracy. | **v2.0:** SLEEF-class vector-math kernels meeting ≤ 2 ULP for `exp`/`log`/`sin`/`cos`. |
+| Warnings | None emitted. | **v2.0:** Process-wide warning callback (`ComplexWarning`, divide/invalid/overflow `RuntimeWarning`) plus an `errstate`-style context. |
+| Modules | Shipped: core `mojito` (v1.0), `mojito.fft` + windows/`i0` (v1.1), `mojito.random` (v1.2), `mojito.linalg` (v1.3), hardening/SBO/sorting (v1.3.1), packed real + mixed-radix `2/3/5` FFT and `mojito.io` (v1.4.0). | **v2.0:** `mojito.polynomial`, multithreading, `PrintContext`, warnings, optional zlib acceleration, lazy `.npz`. |
 
 ### 3.4 Performance caveats (PERF)
 
-| Workload | Status |
+| Workload | Status (v1.3.1) |
 |---|---|
-| `sort`/`argsort`/`partition`/`argpartition` | O(n²) insertion sort per lane. Fine up to a few thousand elements per lane, slow on large lanes (timings in the Step 16 log). Results are correct. |
-| `exp` and other transcendentals | 1.5–4.7× slower than NumPy's SVML (2.6). |
-| Small arrays (≈1k elements) | 2–3× slower than NumPy. Fixed per-call overhead dominates at this size. Parity or better from about 100k elements up. |
-| View creation | 2.0–2.7× slower than NumPy (still about 200–400 ns), because metadata takes more small allocations (`ArrayMeta`, `IndexPlan`) than NumPy's single block. |
-| `max` 1M f64 | 2.3× slower than NumPy. The SIMD select kernel keeps exact signed-zero tie and first-NaN rules (Step 15 §4). |
+| `sort` (`kind="quick"`/`"heap"`) & `partition` ($N = 100,000$) | $O(n \log n)$ Introsort (5.51 ms `f64`, 4.93 ms `i64`), Heapsort (8.78 ms), and $O(n)$ Introselect (651 µs) — eliminating v1.3.0's $O(n^2)$ cliff by $> 1,000\times$. Scalar comparison loops are 3.7–13× slower than NumPy 2.5.5's AVX2 `x86-simd-sort` on contiguous numeric arrays; **Timsort (`kind="stable"`) matches NumPy C Timsort at 1.03×** (6.45 ms vs 6.27 ms; 104 µs on presorted arrays). |
+| `exp` and other transcendentals | 1.6–4.8× slower than NumPy's SVML (2.6). |
+| Small arrays (≈1k elements) | Improved to 1.3–1.7× slower than NumPy (2.3–3.2× for scalar-libm `exp`) after v1.3.1 inline SBO `ArrayMeta`. Parity or faster from ~100k elements up. |
+| View creation (`transpose`, `slice`, `reshape`) | **1.59×–2.46× faster than NumPy** (54–75 ns vs NumPy 86–145 ns) via v1.3.1 inline SBO-6 `ArrayMeta` and zero-allocation view builders (improved from 205–400 ns in v1.0–v1.3.0). |
+| `max` 1M f64 | 1.80× slower than NumPy. The SIMD select kernel preserves exact signed-zero tie and first-NaN rules (Step 15 §4). |
+| Smooth-composite FFTs & `rfft`/`irfft` | Smooth non-pow2 lengths use Bluestein (5.5–13.8× vs pocketfft); `rfft`/`irfft` use full complex FFT (1.8–4.8×). Scheduled for **v1.4.0** (packed real FFT + mixed-radix `2, 3, 5`). |
 
-Full measured comparison: [`benchmarks/results.md`](../benchmarks/results.md) (89/89 checksums match).
+Full measured comparison: [`benchmarks/results.md`](../benchmarks/results.md) (276/276 checksums match).
 
 ---
 
@@ -192,14 +196,63 @@ plus backwards-compatible `dot`, `qr_r`, `qr_raw`, and 7 typed return structs).
 
 ---
 
+## 3.8 v1.4 FFT divergences (FFT-D13 … FFT-D18)
+
+These entries cover the packed real transforms (`rfft`/`irfft`/`hfft`/`ihfft`),
+the mixed-radix `2/3/5` engine, and the routing changes. The v1.1 FFT-D1..D12
+entries remain in force.
+
+| ID | Divergence | Category | Rationale |
+|---|---|---|---|
+| FFT-D13 | Packed real transforms are used only for **even `n`**. For odd `n`, `rfft` runs the full (mixed-radix or Bluestein) complex kernel on the real line and truncates to `(n+1)//2` bins; `irfft`/`hfft` rebuild the full Hermitian spectrum and run the complex inverse. | PERF / SCOPE | A half-length complex packing requires an even split. Odd-`n` real kernels need two different sub-FFT lengths `(n+1)/2` and `(n-1)/2`; the extra complexity is deferred. Results match NumPy within the existing tolerance; the odd path does about 2× the arithmetic of a dedicated odd real kernel. |
+| FFT-D14 | Mixed-radix routing covers **5-smooth** lengths `n = 2^a 3^b 5^c`; lengths with a prime factor > 5 (including primes) use Bluestein. NumPy's pocketfft uses a generic mixed-radix with larger radices. | NUMERIC / PERF | Radix-2/3/5 covers the common DSP sizes and the benchmark smooth set. General radices (7, 11, …) add table/code complexity with little v1.4 benefit. Results are tolerance-equal, not bitwise (FFT-D15). |
+| FFT-D15 | FFT results remain **tolerance-equal**, not bitwise-equal, to pocketfft. Packed unpacks and mixed-radix butterflies change the floating-point summation order. | NUMERIC | Consistent with FFT-D6. The differential fixtures use the existing RMS-hybrid budgets; DC/Nyquist real components are stored as `+0.0` imaginary like NumPy. |
+| FFT-D16 | No plan cache: twiddles, factor tables, and mixed-radix scratch are rebuilt per call. | PERF | Mojo 1.2 has no mutable module globals; consistent with FFT-D10. |
+| FFT-D17 | Single-threaded execution; no parallel FFT. | PERF | Consistent with FFT-D11 and the v1.x execution model; v2.0 work. |
+| FFT-D18 | `rfft`/`irfft`/`hfft`/`ihfft` keep the v1.3.1 `out=` shape/dtype/writeability contract; `hfft`/`ihfft` fuse the Hermitian conjugation into gather/scatter, so no extra full-size temporary is allocated. | API | No public signature change; `out=` may alias the input because the full line is gathered into scratch before scattering. |
+
+---
+
+## 3.9 v1.4 binary I/O divergences (IO-D1 … IO-D12)
+
+`mojito.io` implements NumPy's `.npy` and `.npz` containers for the 14 supported
+dtypes. `.npy` output is byte-identical to NumPy 2.5.5 for every fixture
+(14 dtypes × shapes × C/F order); `.npz` output is behavior-compatible and is
+validated by loading it back with NumPy 2.5.5 and `zipfile.ZipFile.testzip()`.
+`tests/io_cross_oracle.sh` runs both directions against the NumPy oracle.
+
+| ID | Divergence | Category | Rationale |
+|---|---|---|---|
+| IO-D1 | Path-only API (`String` paths); no file-like objects, `mmap_mode`, `fix_imports`, `encoding`, or `max_header_size` keyword parameters. `save` appends `.npy` when needed, and `load` sniffs the magic bytes instead of trusting the extension. | API | Mojo 1.2 has no Python file protocol; typed paths keep the surface small. |
+| IO-D2 | `load` returns a typed `LoadResult`, not a Python union/dict: `.is_npz()`, `.array()` for `.npy`, `.npz()` for `.npz`. | API | Mojo has no dynamic union; the accessors are explicit and type-checked. |
+| IO-D3 | `.npz` loading is eager: every member is decompressed/parsed at `load` time, unlike NumPy's lazy `NpzFile`. | PERF / MEMORY | Simpler ownership and no open file handle; large archives use more peak memory. |
+| IO-D4 | `savez`/`savez_compressed` take parallel `List[NDArray]`/`List[String]` arguments instead of Python `*args`/`**kwds`; default names are `arr_0..`; duplicate/collision errors use tagged `ValueError` with adjusted text. On read, duplicate archive member names are deduplicated: the first occurrence fixes the position and the last value wins, matching NumPy's dictionary lookup semantics. | API | Mojo lacks Python keyword-argument dictionaries; the typed lists cover the same use cases. |
+| IO-D5 | `.npz` writing is behavior-compatible, not byte-identical: fixed 1980-01-01 DOS timestamp, ZIP32 for small members, ZIP64 only when needed, no unconditional `force_zip64`. NumPy/`zipfile` read the output. | DELIBERATE | Deterministic output and simpler headers; the `.npz` format does not require byte identity. |
+| IO-D6 | `.npz` reading supports ZIP32/ZIP64, STORED/DEFLATED, data descriptors, UTF-8 and ASCII names, and ignores unknown extra fields. Encrypted entries, methods other than 0/8, and non-ASCII CP437 names raise tagged errors. | SCOPE | Covers NumPy-written archives; exotic ZIP features are out of v1.4 scope. |
+| IO-D7 | The pure-Mojo DEFLATE compressor uses fixed Huffman + greedy LZ77; `savez_compressed` ratios are lower than zlib level 6 and speed differs. On the 4×1,048,576 periodic `f64` benchmark arrays the archive is **566,435 B vs zlib's 269,388 B (2.10×)**, wall time is 1.04× zlib. The decompressor supports stored/fixed/dynamic Huffman, so NumPy-written archives load. | PERF | zlib FFI is not viable under `mojo run`; fixed Huffman is correct and compact to implement. Dynamic-Huffman compression is a v2.0 optimization. |
+| IO-D8 | The `.npy` writer is byte-identical to NumPy 2.5.5 for the 14 dtypes/orders/shapes; the reader supports v1/v2/v3, little-endian/native/`\|` descriptors. Big-endian `>`, structured, and object descriptors raise tagged errors. | SCOPE | Mojito is native little-endian with 14 scalar dtypes; unsupported descriptors fail loudly rather than misinterpreting bytes. |
+| IO-D9 | The `.npy` reader enforces `MAXDIMS = 64`, `max_header_size = 10000`, non-negative shapes, and a checked `product(shape)*itemsize`; oversized/malformed headers raise before allocation. | DELIBERATE (safety) | Prevents overflow/OOM on hostile files; NumPy has the same rank/header limits. |
+| IO-D10 | File I/O errors are Mojo `Error` with `Failed to open file '...': ...`, not Python `FileNotFoundError`/`OSError` exception objects. | ERROR | Mojo's `FileHandle` error model; the text is clear and stable. |
+| IO-D11 | No `allow_pickle`/object dtype: `\|O` descriptors raise NumPy's "This file contains pickled (object) data…" message; arbitrary garbage at the start of a file raises the same pickled-data error. | SCOPE (safety) | Matches NumPy's default `allow_pickle=False`; avoids executing pickles. |
+| IO-D12 | `.npz` non-`.npy` members are exposed via `raw(key)` as `List[UInt8]` (matching NumPy's raw-bytes behavior); `get(key)` raises a tagged error for raw members. Arrays returned by `NpzFile.get` share the archive's buffers; call `.copy()` before mutating. | API | Typed access without Python's dynamic return types; shallow handles match Mojito's `ImplicitlyCopyable` array model. |
+
+---
+
 ## 4. Toolchain notes (not user-visible behaviour)
 
 * The bundled `mojo format` (Mojo 1.2.0) cannot parse `where` as an identifier, nor
   `if out and …`. Files that use `where` are formatted with a temporary
   `where → where_mask` rename and restore. `out` guards are written `if dtype and out:`.
 * Mojo 1.2 frees values as soon as their last use is reached (ASAP destruction). Raw buffer
-  pointers are never held past the last use of their owning `NDArray`. Hot loops re-read
-  `arr._buffer[].ptr` or keep the owner alive explicitly (Steps 02, 10, 11).
+  pointers are never held past the last use of their owning `NDArray` or scratch buffer.
+  `src/mojito/memory.mojo` provides a zero-cost `keep_alive[T](imm value: T)` helper that
+  anchors owner lifetimes across raw-pointer loops.
+* `tests/run_asan_smoke.sh` verifies memory safety via `mojo build -O3 --sanitize address`
+  (plus `-O1 --sanitize address` on `test_memory_safety.mojo`). Two Mojo 1.2 stdlib ASan
+  caveats are handled there: `-O0 --sanitize address` triggers an internal 0-byte store
+  abort inside `std::utils::variant::Variant.__init__[_NoneType]` during `TestSuite`
+  reporting (and consumes > 4 GiB RAM on large imports), and `ASAN_OPTIONS=detect_container_overflow=0`
+  is set to avoid false positives from stdlib `List` inline-capacity instrumentation.
 * Fixtures are specific to the oracle host (x86-64 AVX2, glibc libm). Regenerate them with
   `tests/gen_fixtures.py` when moving to another ISA or libm.
 

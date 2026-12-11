@@ -2,7 +2,7 @@
 
 ``NDArray`` is a small, type-erased array object:
 
-* ``_meta``   — an ``ArcPointer[ArrayMeta]`` holding dtype/shape/byte strides;
+* ``_meta``   — an inline ``ArrayMeta`` holding dtype/shape/byte strides (SBO up to 6-D);
 * ``_buffer`` — an ``ArcPointer[Buffer]`` shared by every view and shallow copy;
 * ``_offset`` — byte offset of element ``[0, 0, ...]`` inside the buffer;
 * ``_flags``  — ``WRITEABLE``, ``OWNDATA`` and ``ALIGNED`` bits.
@@ -33,6 +33,7 @@ one; therefore ``copy()`` is non-raising and ``deep_copy(order)`` is the
 validating variant.  This rule is recorded in blueprint §5.5/§19.
 """
 
+from std.builtin.builtin_slice import Slice
 from std.collections import List
 from std.complex import ComplexSIMD
 from std.format import Writable, Writer
@@ -91,12 +92,13 @@ from mojito.iteration import (
     shapes_text,
     try_broadcast_shapes,
 )
-from mojito.memory import Buffer, DEFAULT_ALIGNMENT
+from mojito.memory import Buffer, DEFAULT_ALIGNMENT, keep_alive
 from mojito.printing import array_repr, array_str
 from mojito.meta import (
     ArrayMeta,
     ORDER_C,
     ORDER_F,
+    SBO_NDIM,
     is_valid_dtype,
     is_valid_order,
     order_name,
@@ -229,14 +231,15 @@ def order_from_name(name: String) raises -> UInt8:
 
 
 struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
-    """A NumPy-style runtime-typed n-dimensional array.
+    """A NumPy-style runtime-typed n-dimensional array (ABI_VERSION = 1).
 
-    The object is cheap to move (two ``ArcPointer`` handles, an offset word and
-    a flag byte); views and shallow copies are O(1) plus one small metadata
-    allocation.
+    Metadata (``ArrayMeta`` with ``SBO_NDIM = 6``) is embedded directly by
+    value (144 bytes total), eliminating all heap allocations on views and
+    shallow copies for ranks ``0..6`` while sharing data via
+    ``ArcPointer[Buffer]``.
     """
 
-    var _meta: ArcPointer[ArrayMeta]
+    var _meta: ArrayMeta
     var _buffer: ArcPointer[Buffer]
     var _offset: Int
     var _flags: UInt8
@@ -257,7 +260,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         """
         var meta = ArrayMeta.from_shape(shape, dtype, order)
         var buffer = Buffer(meta.nbytes(), alignment=DEFAULT_ALIGNMENT)
-        self._meta = ArcPointer(meta^)
+        self._meta = meta^
         self._buffer = ArcPointer(buffer^)
         self._offset = 0
         self._flags = WRITEABLE | OWNDATA | ALIGNED
@@ -267,7 +270,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         out self,
         *,
         var buffer: ArcPointer[Buffer],
-        var meta: ArcPointer[ArrayMeta],
+        var meta: ArrayMeta,
         offset: Int = 0,
         flags: UInt8 = WRITEABLE | ALIGNED,
     ):
@@ -276,14 +279,15 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         The constructor does not validate; public construction goes through
         ``empty``/``zeros`` or :meth:`unsafe_from_parts`.
         """
-        self._buffer = buffer^
         self._meta = meta^
+        self._buffer = buffer^
         self._offset = offset
         self._flags = flags
 
     def __init__(out self, *, copy: Self):
-        """A2 shallow copy: fresh meta, shared buffer, no ownership claim."""
-        self._meta = ArcPointer(copy._meta[].copy())
+        """A2 shallow copy: fresh inline meta (0 allocs <= 6-D), shared buffer.
+        """
+        self._meta = copy._meta.copy()
         self._buffer = copy._buffer.copy()
         self._offset = copy._offset
         self._flags = copy._flags & UInt8(0xFD)  # clear OWNDATA
@@ -304,7 +308,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         var buffer = Buffer(unsafe_nbytes=Int(dtype.itemsize))
         return Self(
             buffer=ArcPointer(buffer^),
-            meta=ArcPointer(meta^),
+            meta=meta^,
             offset=0,
             flags=WRITEABLE | OWNDATA | ALIGNED | SCALAR_TEMP,
         )
@@ -350,13 +354,13 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
     @staticmethod
     def unsafe_from_parts(
         var buffer: ArcPointer[Buffer],
-        var meta: ArcPointer[ArrayMeta],
+        var meta: ArrayMeta,
         offset: Int = 0,
         flags: UInt8 = WRITEABLE | ALIGNED,
     ) raises -> Self:
         """Assemble and validate an array from caller-supplied owned handles.
 
-        This is the escape hatch used by tests and by later ``from_span`` work:
+        This is the escape hatch used by tests and by ``unsafe_from_span``:
         the caller transfers both handles and is responsible for the buffer's
         lifetime.  The metadata is checked against the buffer's byte range.
         """
@@ -370,7 +374,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         """Shallow type-erased handle used by advanced-index descriptors."""
         return IndexArrayRef(
             self._buffer.copy(),
-            ArcPointer(self._meta[].copy()),
+            self._meta.copy(),
             self._offset,
             self._flags,
         )
@@ -381,45 +385,64 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
 
     # -- basic queries ----------------------------------------------------
 
+    @always_inline
     def dtype(self) -> DTypeDesc:
         """Element dtype descriptor."""
-        return self._meta[].dtype
+        return self._meta.dtype
 
+    @always_inline
     def ndim(self) -> Int:
         """Rank (0 for a scalar array)."""
-        return self._meta[].ndim
+        return self._meta.ndim
 
+    @always_inline
     def size(self) -> Int:
         """Number of elements (1 for 0-D, 0 for any zero-size shape)."""
-        return self._meta[].size()
+        return self._meta.size()
 
+    @always_inline
     def itemsize(self) -> Int:
         """Element size in bytes."""
-        return self._meta[].itemsize()
+        return self._meta.itemsize()
 
+    @always_inline
     def nbytes(self) -> Int:
         """Logical data size in bytes (``size * itemsize``)."""
-        return self._meta[].nbytes()
+        return self._meta.nbytes()
 
+    @always_inline
     def offset(self) -> Int:
         """Byte offset of element ``[0, 0, ...]`` inside the buffer."""
         return self._offset
 
+    @always_inline
     def shape(self, axis: Int) -> Int:
         """Extent of ``axis``; the caller must pass a valid axis."""
-        return self._meta[].shape_at(axis)
+        return self._meta.shape_at(axis)
 
+    @always_inline
     def stride(self, axis: Int) -> Int:
         """Byte stride of ``axis``; the caller must pass a valid axis."""
-        return self._meta[].stride_at(axis)
+        return self._meta.stride_at(axis)
 
+    @always_inline
+    def buffer_ptr(self) -> Pointer[UInt8, MutUntrackedOrigin]:
+        """Pointer to byte 0 of the backing ``Buffer`` (untracked raw pointer).
+
+        Use ``buffer_ptr()`` when indexing by buffer-relative byte offsets that
+        already include ``self.offset()`` (such as ``FlatIterator`` offsets or
+        ``self.offset() + offset_at(...)``). Always anchor the owning array
+        with ``keep_alive(arr)`` after the last raw-pointer access.
+        """
+        return self._buffer[].ptr
+
+    @always_inline
     def data_ptr(self) -> Pointer[UInt8, MutUntrackedOrigin]:
-        """Pointer to element ``[0, 0, ...]``.
+        """Pointer to element ``[0, 0, ...]`` (``buffer_ptr() + offset()``).
 
-        The returned raw pointer is an untracked use: it does not keep the
-        owning ``ArcPointer[Buffer]`` (or this ``NDArray``) alive.  Keep a
-        tracked use of the array after any raw-pointer access, as documented
-        by the Step 02 lifetime probes.
+        Element-relative offsets from ``data_ptr()`` start at ``0`` — **never**
+        add ``self.offset()`` again. The returned raw pointer is untracked;
+        anchor the owning array with ``keep_alive(arr)`` after raw accesses.
         """
         return self._buffer[].ptr.unsafe_offset(self._offset)
 
@@ -445,11 +468,11 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
 
     def flags_c(self) -> Bool:
         """Exact NumPy ``C_CONTIGUOUS`` result."""
-        return self._meta[].is_c_contiguous()
+        return self._meta.is_c_contiguous()
 
     def flags_f(self) -> Bool:
         """Exact NumPy ``F_CONTIGUOUS`` result."""
-        return self._meta[].is_f_contiguous()
+        return self._meta.is_f_contiguous()
 
     def flags_owndata(self) -> Bool:
         """``OWNDATA`` flag."""
@@ -533,10 +556,10 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
     def _copy_with_order(self, order: UInt8) -> Self:
         """Non-raising deep copy; ``order`` is assumed already validated."""
         var buffer = Buffer(unsafe_nbytes=self.nbytes())
-        var meta = self._meta[].copy_with_order(order)
+        var meta = self._meta.copy_with_order(order)
         var result = Self(
             buffer=ArcPointer(buffer^),
-            meta=ArcPointer(meta^),
+            meta=meta^,
             offset=0,
             flags=WRITEABLE | OWNDATA | ALIGNED,
         )
@@ -546,7 +569,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
 
     def _copy_data_from(mut self, src: Self):
         """Copy every source element into this contiguous destination array."""
-        var ndim = src._meta[].ndim
+        var ndim = src._meta.ndim
         var itemsize = src.itemsize()
         var dst_ptr = self._buffer[].ptr
         var src_ptr = src._buffer[].ptr
@@ -554,10 +577,28 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         if ndim == 0:
             for b in range(itemsize):
                 dst_ptr.unsafe_store(b, src_ptr.unsafe_load(src._offset + b))
+            keep_alive(self)
+            keep_alive(src)
             return
 
         var total = src.size()
         if total == 0:
+            return
+
+        if (self.flags_c() and src.flags_c()) or (
+            self.flags_f() and src.flags_f()
+        ):
+            var nbytes = total * itemsize
+            var sptr = src_ptr.unsafe_offset(src._offset)
+            var i = 0
+            while i + 32 <= nbytes:
+                dst_ptr.unsafe_store[width=32](i, sptr.unsafe_load[width=32](i))
+                i += 32
+            while i < nbytes:
+                dst_ptr.unsafe_store(i, sptr.unsafe_load(i))
+                i += 1
+            keep_alive(self)
+            keep_alive(src)
             return
 
         var index = List[Int](length=ndim, fill=0)
@@ -566,8 +607,8 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
             var dst_off = 0
             for axis in range(ndim):
                 var i = index[axis]
-                src_off += i * src._meta[].strides.unsafe_load(axis)
-                dst_off += i * self._meta[].strides.unsafe_load(axis)
+                src_off += i * src._meta.stride_at(axis)
+                dst_off += i * self._meta.stride_at(axis)
 
             for b in range(itemsize):
                 dst_ptr.unsafe_store(
@@ -578,10 +619,12 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
             var axis = ndim - 1
             while axis >= 0:
                 index[axis] += 1
-                if index[axis] < src._meta[].shape.unsafe_load(axis):
+                if index[axis] < src._meta.shape_at(axis):
                     break
                 index[axis] = 0
                 axis -= 1
+        keep_alive(self)
+        keep_alive(src)
 
     def fill_zero(mut self) raises:
         """Write zero bytes to every element, respecting strides.
@@ -592,13 +635,14 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         if not self.flags_writeable():
             raise Error("ValueError: assignment destination is read-only")
 
-        var ndim = self._meta[].ndim
+        var ndim = self._meta.ndim
         var itemsize = self.itemsize()
         var ptr = self._buffer[].ptr
 
         if ndim == 0:
             for b in range(itemsize):
                 ptr.unsafe_store(self._offset + b, UInt8(0))
+            keep_alive(self)
             return
 
         var total = self.size()
@@ -609,17 +653,18 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         for _ in range(total):
             var offset = self._offset
             for axis in range(ndim):
-                offset += index[axis] * self._meta[].strides.unsafe_load(axis)
+                offset += index[axis] * self._meta.stride_at(axis)
             for b in range(itemsize):
                 ptr.unsafe_store(offset + b, UInt8(0))
 
             var axis = ndim - 1
             while axis >= 0:
                 index[axis] += 1
-                if index[axis] < self._meta[].shape.unsafe_load(axis):
+                if index[axis] < self._meta.shape_at(axis):
                     break
                 index[axis] = 0
                 axis -= 1
+        keep_alive(self)
 
     def set_destructor_probe(
         mut self, counter: Pointer[Int, MutUntrackedOrigin]
@@ -639,7 +684,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         Raises:
             Error: Tagged ``ValueError`` if any checked invariant fails.
         """
-        ref meta = self._meta[]
+        ref meta = self._meta
         if meta.ndim < 0 or meta.ndim > MAXDIMS:
             raise Error(
                 String(
@@ -1004,59 +1049,139 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
 
     # -- Step 05: basic indexing and views -------------------------------
 
-    def _new_view(self, plan: IndexPlan, writeable: Bool) raises -> Self:
-        """Wrap a planned geometry as an O(1) shared-buffer view.
+    def _new_view_meta(
+        self, var meta: ArrayMeta, offset: Int, writeable: Bool
+    ) raises -> Self:
+        """Wrap an inline :class:`ArrayMeta` as an O(1) shared-buffer view.
 
         ``OWNDATA`` is always cleared, ``WRITEABLE`` is the current array's
         snapshot, and ``ALIGNED`` is recomputed from the resulting data pointer
-        and byte strides.  ``validate_invariants`` performs the blueprint's
-        ``byte_bounds`` check for every view.
+        and byte strides.  Zero heap allocations when ``meta.ndim <= SBO_NDIM``.
         """
         var flags = UInt8(0)
         if writeable:
             flags = flags | WRITEABLE
 
-        var alignment = Int(self.dtype().alignment)
+        var alignment = Int(meta.dtype.alignment)
         var aligned = True
         if alignment > 1:
-            if (Int(self._buffer[].ptr) + plan.offset) % alignment != 0:
+            if (Int(self._buffer[].ptr) + offset) % alignment != 0:
                 aligned = False
-            for axis in range(len(plan.strides)):
-                if plan.strides[axis] % alignment != 0:
-                    aligned = False
+            else:
+                for axis in range(meta.ndim):
+                    if meta.stride_at(axis) % alignment != 0:
+                        aligned = False
+                        break
         if aligned:
             flags = flags | ALIGNED
 
-        var meta = ArrayMeta.from_shape_strides(
-            plan.shape, plan.strides, self.dtype()
-        )
         var result = Self(
             buffer=self._buffer.copy(),
-            meta=ArcPointer(meta^),
-            offset=plan.offset,
+            meta=meta^,
+            offset=offset,
             flags=flags,
         )
         result.validate_invariants()
         return result^
+
+    def _new_view(self, plan: IndexPlan, writeable: Bool) raises -> Self:
+        """Wrap a planned geometry as an O(1) shared-buffer view."""
+        var meta = ArrayMeta.from_shape_strides(
+            plan.shape, plan.strides, self.dtype()
+        )
+        return self._new_view_meta(meta^, plan.offset, writeable)
 
     def get_view(self, specs: List[IndexSpec]) raises -> Self:
         """Return an indexing result for a descriptor list.
 
         Descriptor lists containing an advanced (array) element return a fresh
         owning result via :meth:`get_item_adv`; basic-only lists return an
-        O(1) shared-buffer view.
+        O(1) shared-buffer view with zero heap allocations when the result rank
+        fits inline (``<= SBO_NDIM``) and no ellipsis expansion is needed.
         """
-        for i in range(len(specs)):
-            if specs[i].kind == KIND_ARRAY:
+        var n_specs = len(specs)
+        var has_ellipsis = False
+        var consumed = 0
+        var index_count = 0
+        var newaxis_count = 0
+        for i in range(n_specs):
+            var kind = specs[i].kind
+            if kind == KIND_ARRAY:
                 return self.get_item_adv(specs)
+            elif kind == KIND_ELLIPSIS:
+                has_ellipsis = True
+            elif kind == KIND_INDEX:
+                consumed += 1
+                index_count += 1
+            elif kind == KIND_SLICE:
+                consumed += 1
+            elif kind == KIND_NEWAXIS:
+                newaxis_count += 1
+
+        var ndim = self._meta.ndim
+        var result_ndim = ndim - index_count + newaxis_count
+        if not has_ellipsis and consumed <= ndim and result_ndim <= SBO_NDIM:
+            var meta = ArrayMeta(result_ndim, self.dtype())
+            var offset = self._offset
+            var axis = 0
+            var out_axis = 0
+            for i in range(n_specs):
+                ref spec = specs[i]
+                if spec.kind == KIND_INDEX:
+                    var dim = self._meta.shape_at(axis)
+                    var index = spec.index
+                    var normalized = index + dim if index < 0 else index
+                    if normalized < 0 or normalized >= dim:
+                        raise Error(
+                            String(
+                                "IndexError: index ",
+                                index,
+                                " is out of bounds for axis ",
+                                axis,
+                                " with size ",
+                                dim,
+                            )
+                        )
+                    offset += normalized * self._meta.stride_at(axis)
+                    axis += 1
+                elif spec.kind == KIND_NEWAXIS:
+                    meta.set_shape_at(out_axis, 1)
+                    meta.set_stride_at(out_axis, 0)
+                    out_axis += 1
+                else:
+                    var dim = self._meta.shape_at(axis)
+                    var raw_step = spec.step.value() if spec.step else 1
+                    if raw_step == 0:
+                        raise Error("ValueError: slice step cannot be zero")
+                    var span = Slice(spec.start, spec.stop, spec.step)
+                    var normalized = span.indices(dim)
+                    var start = normalized[0]
+                    var stop = normalized[1]
+                    var step = normalized[2]
+                    var length = _slice_length(start, stop, step)
+                    var src_stride = self._meta.stride_at(axis)
+                    if length <= 0:
+                        meta.set_shape_at(out_axis, 0)
+                        meta.set_stride_at(out_axis, src_stride)
+                    else:
+                        offset += start * src_stride
+                        meta.set_shape_at(out_axis, length)
+                        meta.set_stride_at(out_axis, src_stride * step)
+                    axis += 1
+                    out_axis += 1
+            while axis < ndim:
+                meta.set_shape_at(out_axis, self._meta.shape_at(axis))
+                meta.set_stride_at(out_axis, self._meta.stride_at(axis))
+                axis += 1
+                out_axis += 1
+            return self._new_view_meta(meta^, offset, self.flags_writeable())
+
         var shape = List[Int]()
         var strides = List[Int]()
-        for axis in range(self.ndim()):
+        for axis in range(ndim):
             shape.append(self.shape(axis))
             strides.append(self.stride(axis))
-        var plan = plan_basic_index(
-            self.ndim(), shape, strides, self._offset, specs
-        )
+        var plan = plan_basic_index(ndim, shape, strides, self._offset, specs)
         return self._new_view(plan, self.flags_writeable())
 
     def _fill_view_with(self, view: Self, value: ScalarValue) raises:
@@ -1071,6 +1196,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                 store_scalar_value(ptr, offset, dtype, converted)
             except StopIteration:
                 break
+        keep_alive(view)
 
     def _assign_array(self, dst: Self, src: Self) raises:
         """Broadcast-assign ``src`` into ``dst`` with unsafe casts.
@@ -1106,7 +1232,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                     )
                 )
 
-        if Int(dst._buffer[].ptr) == Int(src._buffer[].ptr):
+        if buffers_overlap(dst, src):
             var temporary = src.copy()
             self._assign_array(dst, temporary)
             return
@@ -1147,6 +1273,8 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                     break
                 index[axis] = 0
                 axis -= 1
+        keep_alive(dst)
+        keep_alive(src)
 
     def set_view(self, specs: List[IndexSpec], value: ScalarValue) raises:
         """Assign a scalar through an index list (Python scalar rules)."""
@@ -1544,7 +1672,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
             flags = flags | ALIGNED
         var result = Self(
             buffer=ArcPointer(buffer^),
-            meta=ArcPointer(meta^),
+            meta=meta^,
             offset=0,
             flags=flags,
         )
@@ -1619,8 +1747,8 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                     bcast_index[axis] = 0
                     axis -= 1
 
-        _ = keep_src.size()
-        _ = dst.size()
+        keep_alive(keep_src)
+        keep_alive(dst)
 
     def _scatter_advanced_scalar(
         self, ref plan: _AdvPlan, value: ScalarValue
@@ -1669,12 +1797,12 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                 final_index[axis] = 0
                 axis -= 1
 
-        _ = keep_self.size()
+        keep_alive(keep_self)
 
     def _scatter_advanced_array(self, ref plan: _AdvPlan, value: Self) raises:
         """Broadcast an array right-hand side and scatter it."""
         var rhs = value
-        if Int(rhs._buffer[].ptr) == Int(self._buffer[].ptr):
+        if buffers_overlap(self, rhs):
             rhs = value.copy()
 
         var shift = len(plan.shape) - rhs.ndim()
@@ -1749,8 +1877,8 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                 final_index[axis] = 0
                 axis -= 1
 
-        _ = keep_self.size()
-        _ = rhs.size()
+        keep_alive(keep_self)
+        keep_alive(rhs)
 
     # -- native subscripting (variadic parameter packs) -------------------
 
@@ -1778,13 +1906,15 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
 
     def transpose(self) raises -> Self:
         """Reverse all axes (NumPy ``a.transpose()`` / ``a.T``)."""
-        # Reversal needs no axis validation: build the permuted geometry
-        # directly instead of materializing axes/normalized/seen lists.
-        var plan = IndexPlan(self._offset)
-        for axis in range(self.ndim() - 1, -1, -1):
-            plan.shape.append(self.shape(axis))
-            plan.strides.append(self.stride(axis))
-        return self._new_view(plan, self.flags_writeable())
+        # Reversal needs no axis validation: build the inline SBO ArrayMeta
+        # directly (0 heap allocations for ndim <= 6).
+        var ndim = self._meta.ndim
+        var meta = ArrayMeta(ndim, self.dtype())
+        for i in range(ndim):
+            var src_axis = ndim - 1 - i
+            meta.set_shape_at(i, self._meta.shape_at(src_axis))
+            meta.set_stride_at(i, self._meta.stride_at(src_axis))
+        return self._new_view_meta(meta^, self._offset, self.flags_writeable())
 
     def transpose(self, axes: List[Int]) raises -> Self:
         """Permute axes (NumPy ``a.transpose(axes)``)."""
@@ -1801,11 +1931,12 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
             seen[axis] = True
             normalized[i] = axis
 
-        var plan = IndexPlan(self._offset)
+        var meta = ArrayMeta(ndim, self.dtype())
         for i in range(ndim):
-            plan.shape.append(self.shape(normalized[i]))
-            plan.strides.append(self.stride(normalized[i]))
-        return self._new_view(plan, self.flags_writeable())
+            var src_axis = normalized[i]
+            meta.set_shape_at(i, self._meta.shape_at(src_axis))
+            meta.set_stride_at(i, self._meta.stride_at(src_axis))
+        return self._new_view_meta(meta^, self._offset, self.flags_writeable())
 
     def __getattr__(self, name: String) raises -> Self:
         """Expose ``a.T`` (Mojo 1.2 has no ``@property`` decorator)."""
@@ -2044,6 +2175,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                 store_scalar_value(ptr, offset, dtype, converted)
             except StopIteration:
                 break
+        keep_alive(self)
 
     def fill(mut self, value: Bool) raises:
         """Fill every element with ``value`` (NumPy ``ndarray.fill``)."""
@@ -2082,6 +2214,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                 )
             except StopIteration:
                 break
+        keep_alive(self)
         return result^
 
     def tolist(self) -> NestedList:
@@ -2525,7 +2658,7 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
         var meta = ArrayMeta.from_shape_strides(shape, strides, dtype)
         var result = Self(
             buffer=ArcPointer(buffer^),
-            meta=ArcPointer(meta^),
+            meta=meta^,
             offset=0,
             flags=WRITEABLE | OWNDATA | ALIGNED,
         )
@@ -2557,11 +2690,11 @@ struct NDArray(Absable, Deinitable, ImplicitlyCopyable, Writable):
                 src_strides,
                 result._buffer[].ptr,
                 0,
-                result._meta[].shape,
-                result._meta[].strides,
-                result.ndim(),
+                result._meta,
                 same_value,
             )
+        keep_alive(self)
+        keep_alive(result)
         return result^
 
     # -- Step 14: linear algebra -----------------------------------------
@@ -2838,6 +2971,41 @@ def _broadcast_src_strides(dst: NDArray, src: NDArray) raises -> List[Int]:
     return result^
 
 
+def buffers_overlap(a: NDArray, b: NDArray) -> Bool:
+    """Return True iff the active byte intervals of ``a`` and ``b`` intersect.
+
+    Uses an O(1) fast-exit for distinct owned allocations and falls back to
+    unsigned half-open byte-interval intersection whenever either array is
+    backed by an external / non-owning span (Amendment A1) or shares the same
+    base pointer.  Zero-size arrays never overlap anything.
+    """
+    if a.size() == 0 or b.size() == 0:
+        return False
+
+    var base_a = Int(a._buffer[].ptr)
+    var base_b = Int(b._buffer[].ptr)
+    if base_a != base_b and a._buffer[].owned and b._buffer[].owned:
+        return False
+
+    var bounds_a = a._meta.byte_bounds(a._offset, a.itemsize())
+    var bounds_b = b._meta.byte_bounds(b._offset, b.itemsize())
+    var lo_a = UInt(base_a) + UInt(bounds_a[0])
+    var hi_a = UInt(base_a) + UInt(bounds_a[1])
+    var lo_b = UInt(base_b) + UInt(bounds_b[0])
+    var hi_b = UInt(base_b) + UInt(bounds_b[1])
+    return lo_a < hi_b and lo_b < hi_a
+
+
+def may_share_memory(a: NDArray, b: NDArray) -> Bool:
+    """Return whether two arrays might share memory (NumPy ``may_share_memory``).
+
+    Checks exact active byte-interval overlap via :func:`buffers_overlap`,
+    covering both shared ``Buffer`` views and external ``unsafe_from_span``
+    buffers.
+    """
+    return buffers_overlap(a, b)
+
+
 def _assign_broadcast(
     dst: NDArray,
     src: NDArray,
@@ -2860,6 +3028,8 @@ def _assign_broadcast(
             dst.size(),
             same_value,
         )
+        keep_alive(dst)
+        keep_alive(src)
         return
     copy_pair(
         src.dtype().code,
@@ -2869,11 +3039,11 @@ def _assign_broadcast(
         src_strides,
         dst._buffer[].ptr,
         dst.offset(),
-        dst._meta[].shape,
-        dst._meta[].strides,
-        dst.ndim(),
+        dst._meta,
         same_value,
     )
+    keep_alive(dst)
+    keep_alive(src)
 
 
 def _copyto_with_rule(
@@ -2903,10 +3073,10 @@ def _copyto_with_rule(
 
     var src_strides = _broadcast_src_strides(dst, src)
 
-    # Overlapping views of one Buffer: materialize the source first.  This is
-    # a safe superset of NumPy's 1-D same-direction memmove fast path; the
-    # final bytes are identical.
-    if Int(dst._buffer[].ptr) == Int(src._buffer[].ptr):
+    # Overlapping views or spans: materialize the source first.  This is a
+    # safe superset of NumPy's 1-D same-direction memmove fast path; the final
+    # bytes are identical.
+    if buffers_overlap(dst, src):
         var temporary = src.copy()
         var temporary_strides = _broadcast_src_strides(dst, temporary)
         _assign_broadcast(dst, temporary, temporary_strides, same_value)
@@ -3148,6 +3318,7 @@ def _full_with(
             store_scalar_value(ptr, offset, dtype, converted)
         except StopIteration:
             break
+    keep_alive(result)
     return result^
 
 
@@ -3360,7 +3531,7 @@ def _array_from_index_ref(handle: IndexArrayRef) -> NDArray:
     """Rebuild a shallow ``NDArray`` handle from an ``IndexArrayRef``."""
     return NDArray(
         buffer=handle.buffer.copy(),
-        meta=ArcPointer(handle.meta[].copy()),
+        meta=handle.meta.copy(),
         offset=handle.offset,
         flags=handle.flags,
     )
@@ -3395,6 +3566,7 @@ def _normalize_int64_array(mut values: NDArray, axis: Int, dim: Int) raises:
                 )
             )
         store_scalar[DType.int64](ptr, offset, Int64(value))
+    keep_alive(values)
 
 
 def _advanced_shapes_text(imm shapes: List[List[Int]]) -> String:
@@ -3539,6 +3711,7 @@ def nonzero(a: NDArray) raises -> List[NDArray]:
                 var coord = remaining % a.shape(axis)
                 remaining //= a.shape(axis)
                 coords[axis].append(coord)
+    keep_alive(a)
 
     var result = List[NDArray]()
     for axis in range(a.ndim()):
@@ -3549,6 +3722,7 @@ def nonzero(a: NDArray) raises -> List[NDArray]:
         var column_ptr = column._buffer[].ptr
         for i in range(count):
             store_scalar[DType.int64](column_ptr, i * 8, Int64(coords[axis][i]))
+        keep_alive(column)
         result.append(column^)
     return result^
 
@@ -3729,4 +3903,8 @@ def where(condition: NDArray, x: NDArray, y: NDArray) raises -> NDArray:
             index[axis] = 0
             axis -= 1
 
+    keep_alive(condition)
+    keep_alive(x)
+    keep_alive(y)
+    keep_alive(result)
     return result^

@@ -18,6 +18,7 @@ from std.sys import simd_width_of
 
 from mojito.array import NDArray, empty, zeros
 from mojito.dtype import DTypeCode, DTypeDesc
+from mojito.memory import keep_alive
 from mojito.scalar import Scalar
 
 from mojito.fft._common import PI, next_power_of_two
@@ -82,10 +83,16 @@ struct BluesteinPlan(Movable):
         for i in range(self.m):
             kr.unsafe_store(i, wr.unsafe_load(i))
             ki.unsafe_store(i, wi.unsafe_load(i))
+        keep_alive(self.chirp_re)
+        keep_alive(self.chirp_im)
+        keep_alive(self.work_re)
+        keep_alive(self.work_im)
+        keep_alive(self.kernel_re)
+        keep_alive(self.kernel_im)
 
-    def run[dt: DType](
-        mut self, mut re: NDArray, mut im: NDArray, inverse: Bool
-    ) raises:
+    def run[
+        dt: DType
+    ](mut self, mut re: NDArray, mut im: NDArray, inverse: Bool) raises:
         """Unnormalized transform of ``(re, im)`` of length ``self.n``."""
         var xr = re.data_ptr().unsafe_bitcast[Scalar[dt]]()
         var xi = im.data_ptr().unsafe_bitcast[Scalar[dt]]()
@@ -133,3 +140,11 @@ struct BluesteinPlan(Movable):
                 gi = -gi
             xr.unsafe_store(k, gr)
             xi.unsafe_store(k, gi)
+        keep_alive(re)
+        keep_alive(im)
+        keep_alive(self.work_re)
+        keep_alive(self.work_im)
+        keep_alive(self.chirp_re)
+        keep_alive(self.chirp_im)
+        keep_alive(self.kernel_re)
+        keep_alive(self.kernel_im)

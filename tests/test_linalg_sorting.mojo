@@ -21,14 +21,19 @@ in fixtures:
   does not bounds-check virtual indices).
 """
 
-from std.collections import List
-from std.testing import assert_equal, assert_true, TestSuite
+from std.collections import List, Optional
+from std.complex import ComplexSIMD
+from std.math import abs, isnan
+from std.memory import bitcast
+from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from fixture_io import FixtureCase, FixtureFile, load_fixtures
 from mojito.array import FlatIterator, NDArray, empty, order_from_name
-from mojito.dtype import DTypeCode, DTypeDesc, dtype_from_name
+from mojito.dtype import DTypeCode, DTypeDesc, N_DTYPES, dtype_from_name
 from mojito.linalg import dot, matmul, trace, vecdot
+from mojito.memory import keep_alive
 from mojito.meta import ORDER_C
+from mojito.random import default_rng
 from mojito.scalar import store_scalar
 from mojito.sorting import (
     argpartition,
@@ -708,6 +713,306 @@ def test_partition_property_and_sorter_bounds() raises:
             "IndexError: index 3 is out of bounds for axis 0 with size 3",
         )
     assert_true(failed)
+
+
+def _assert_sorted_f64(arr: NDArray, label: String) raises:
+    var n = arr.size()
+    var p = arr.data_ptr().unsafe_bitcast[Float64]()
+    var ok = True
+    for i in range(n - 1):
+        var a = p.unsafe_load(i)
+        var b = p.unsafe_load(i + 1)
+        if isnan(a):
+            if not isnan(b):
+                ok = False
+                break
+        elif not isnan(b):
+            if a > b:
+                ok = False
+                break
+    keep_alive(arr)
+    assert_true(ok, label)
+
+
+def test_sorting_large_100k_and_adversarial() raises:
+    var f64 = DTypeDesc(DTypeCode.FLOAT64)
+    var n = 100000
+    var rng = default_rng(7)
+    var a = rng.random(Optional[List[Int]](_shape1(n)), f64)
+
+    var sq = sort(a, Optional[Int](-1), Optional[String]("quicksort"))
+    var ss = sort(a, Optional[Int](-1), Optional[String]("stable"))
+    var sh = sort(a, Optional[Int](-1), Optional[String]("heapsort"))
+    _assert_sorted_f64(sq, "100k quick")
+    _assert_sorted_f64(ss, "100k stable")
+    _assert_sorted_f64(sh, "100k heap")
+    var pq = sq.data_ptr().unsafe_bitcast[Float64]()
+    var ps = ss.data_ptr().unsafe_bitcast[Float64]()
+    var ph = sh.data_ptr().unsafe_bitcast[Float64]()
+    for i in range(0, n, 97):
+        assert_equal(pq.unsafe_load(i), ps.unsafe_load(i))
+        assert_equal(pq.unsafe_load(i), ph.unsafe_load(i))
+
+    # 100k argsort (quick + stable)
+    var aq = argsort(a, Optional[Int](-1), Optional[String]("quicksort"))
+    var ast = argsort(a, Optional[Int](-1), Optional[String]("stable"))
+    var ap = a.data_ptr().unsafe_bitcast[Float64]()
+    var aqp = aq.data_ptr().unsafe_bitcast[Int64]()
+    var asp = ast.data_ptr().unsafe_bitcast[Int64]()
+    var sum_q: Int64 = 0
+    var sum_s: Int64 = 0
+    var ok_q = True
+    var ok_s = True
+    for i in range(n):
+        var iq = Int(aqp.unsafe_load(i))
+        var is_ = Int(asp.unsafe_load(i))
+        sum_q += Int64(iq)
+        sum_s += Int64(is_)
+        if i > 0:
+            if ap.unsafe_load(Int(aqp.unsafe_load(i - 1))) > ap.unsafe_load(iq):
+                ok_q = False
+            if ap.unsafe_load(Int(asp.unsafe_load(i - 1))) > ap.unsafe_load(
+                is_
+            ):
+                ok_s = False
+    assert_true(ok_q, "100k argsort quick order")
+    assert_true(ok_s, "100k argsort stable order")
+    var expected_sum = Int64(n) * Int64(n - 1) // 2
+    assert_equal(sum_q, expected_sum)
+    assert_equal(sum_s, expected_sum)
+
+    # 100k partition (single median + multi-kth with duplicates & negative)
+    var pmed = partition(a, 50000)
+    var pmp = pmed.data_ptr().unsafe_bitcast[Float64]()
+    var med_val = pmp.unsafe_load(50000)
+    assert_equal(med_val, pq.unsafe_load(50000))
+    var ok_left = True
+    for i in range(50000):
+        if pmp.unsafe_load(i) > med_val:
+            ok_left = False
+            break
+    assert_true(ok_left, "100k partition left")
+    var ok_right = True
+    for i in range(50001, n):
+        if pmp.unsafe_load(i) < med_val:
+            ok_right = False
+            break
+    assert_true(ok_right, "100k partition right")
+
+    var multi_kth = List[Int]()
+    multi_kth.append(99990)
+    multi_kth.append(10)
+    multi_kth.append(50000)
+    multi_kth.append(10)
+    multi_kth.append(-1)
+    var pmulti = partition(a, multi_kth)
+    var pmu = pmulti.data_ptr().unsafe_bitcast[Float64]()
+    assert_equal(pmu.unsafe_load(10), pq.unsafe_load(10))
+    assert_equal(pmu.unsafe_load(50000), pq.unsafe_load(50000))
+    assert_equal(pmu.unsafe_load(99990), pq.unsafe_load(99990))
+    assert_equal(pmu.unsafe_load(99999), pq.unsafe_load(99999))
+
+    var apmed = argpartition(a, 50000)
+    var apmp = apmed.data_ptr().unsafe_bitcast[Int64]()
+    assert_equal(ap.unsafe_load(Int(apmp.unsafe_load(50000))), med_val)
+    keep_alive(a)
+    keep_alive(sq)
+    keep_alive(ss)
+    keep_alive(sh)
+    keep_alive(aq)
+    keep_alive(ast)
+    keep_alive(pmed)
+    keep_alive(pmulti)
+    keep_alive(apmed)
+
+    # Adversarial patterns at m = 10,000 (sorted, reverse, organ-pipe, all-equal, 16-dup)
+    var m = 10000
+    for pattern in range(5):
+        var adv = empty(_shape1(m), f64)
+        var advp = adv.data_ptr().unsafe_bitcast[Float64]()
+        for i in range(m):
+            if pattern == 0:
+                advp.unsafe_store(i, Float64(i))
+            elif pattern == 1:
+                advp.unsafe_store(i, Float64(m - i))
+            elif pattern == 2:
+                var v = i if i < m // 2 else (m - 1 - i)
+                advp.unsafe_store(i, Float64(v))
+            elif pattern == 3:
+                advp.unsafe_store(i, 7.0)
+            else:
+                advp.unsafe_store(i, Float64((i * 37) % 16))
+        var r_q = sort(adv, Optional[Int](-1), Optional[String]("quicksort"))
+        var r_s = sort(adv, Optional[Int](-1), Optional[String]("stable"))
+        var r_h = sort(adv, Optional[Int](-1), Optional[String]("heapsort"))
+        _assert_sorted_f64(r_q, "adv quick")
+        _assert_sorted_f64(r_s, "adv stable")
+        _assert_sorted_f64(r_h, "adv heap")
+        var r_p = partition(adv, m // 2)
+        assert_equal(
+            r_p.item(m // 2).as_float64(), r_s.item(m // 2).as_float64()
+        )
+
+
+def test_sorting_ieee754_stability_and_partial_nan_complex() raises:
+    var f64 = DTypeDesc(DTypeCode.FLOAT64)
+    var nan_val = Float64(0.0) / Float64(0.0)
+    var inf_val = Float64(1.0) / Float64(0.0)
+    var neg_zero = Float64(-0.0)
+    var pos_zero = Float64(0.0)
+
+    # Stable sort preserves exact -0.0 / +0.0 byte order and puts NaNs last.
+    var a = empty(_shape1(7), f64)
+    a.set_item(pos_zero, 0)
+    a.set_item(nan_val, 1)
+    a.set_item(Float64(-1.0), 2)
+    a.set_item(inf_val, 3)
+    a.set_item(-inf_val, 4)
+    a.set_item(neg_zero, 5)
+    a.set_item(pos_zero, 6)
+
+    var s = sort(a, Optional[Int](-1), Optional[String]("stable"))
+    var sp = s.data_ptr().unsafe_bitcast[Float64]()
+    assert_equal(sp.unsafe_load(0), -inf_val)
+    assert_equal(sp.unsafe_load(1), Float64(-1.0))
+    assert_equal(
+        bitcast[DType.uint64](sp.unsafe_load(2)),
+        bitcast[DType.uint64](pos_zero),
+    )
+    assert_equal(
+        bitcast[DType.uint64](sp.unsafe_load(3)),
+        bitcast[DType.uint64](neg_zero),
+    )
+    assert_equal(
+        bitcast[DType.uint64](sp.unsafe_load(4)),
+        bitcast[DType.uint64](pos_zero),
+    )
+    assert_equal(sp.unsafe_load(5), inf_val)
+    assert_true(isnan(sp.unsafe_load(6)))
+    keep_alive(s)
+
+    # Stable argsort on >64 elements with many ties & NaNs verifies Timsort stability.
+    var ties = empty(_shape1(80), f64)
+    for i in range(80):
+        if i % 10 == 0:
+            ties.set_item(nan_val, i)
+        else:
+            ties.set_item(Float64(i % 5), i)
+    var idx = argsort(ties, Optional[Int](-1), Optional[String]("stable"))
+    for i in range(79):
+        var i0 = Int(idx.item(i).as_int64())
+        var i1 = Int(idx.item(i + 1).as_int64())
+        var v0 = ties.item(i0).as_float64()
+        var v1 = ties.item(i1).as_float64()
+        if (isnan(v0) and isnan(v1)) or (v0 == v1):
+            assert_true(i0 < i1, "Timsort argsort stability violated")
+
+    # NumPy 2.5.5 partial-NaN complex ordering:
+    # finite < (finite_re, nan_im) < (nan_re, *)
+    var c128 = DTypeDesc(DTypeCode.COMPLEX128)
+    var c = empty(_shape1(7), c128)
+    c.set_item(ComplexSIMD[DType.float64, 1](nan_val, 1.0), 0)
+    c.set_item(ComplexSIMD[DType.float64, 1](2.0, nan_val), 1)
+    c.set_item(ComplexSIMD[DType.float64, 1](1.0, nan_val), 2)
+    c.set_item(ComplexSIMD[DType.float64, 1](nan_val, 0.0), 3)
+    c.set_item(ComplexSIMD[DType.float64, 1](1.0, 2.0), 4)
+    c.set_item(ComplexSIMD[DType.float64, 1](-inf_val, 0.0), 5)
+    c.set_item(ComplexSIMD[DType.float64, 1](1.0, 1.0), 6)
+
+    var cs = sort(c, Optional[Int](-1), Optional[String]("stable"))
+    # Expected order: [-inf+0j, 1+1j, 1+2j, 1+nan*j, 2+nan*j, nan+1j, nan+0j]
+    assert_equal(cs.item(0).as_complex128().re, -inf_val)
+    assert_equal(cs.item(1).as_complex128().re, 1.0)
+    assert_equal(cs.item(1).as_complex128().im, 1.0)
+    assert_equal(cs.item(2).as_complex128().re, 1.0)
+    assert_equal(cs.item(2).as_complex128().im, 2.0)
+    assert_equal(cs.item(3).as_complex128().re, 1.0)
+    assert_true(isnan(cs.item(3).as_complex128().im))
+    assert_equal(cs.item(4).as_complex128().re, 2.0)
+    assert_true(isnan(cs.item(4).as_complex128().im))
+    assert_true(isnan(cs.item(5).as_complex128().re))
+    assert_equal(cs.item(5).as_complex128().im, 1.0)
+    assert_true(isnan(cs.item(6).as_complex128().re))
+    assert_equal(cs.item(6).as_complex128().im, 0.0)
+
+
+def test_sorting_all_14_dtypes_strided_and_sliced() raises:
+    var sh = List[Int]()
+    sh.append(3)
+    sh.append(4)
+    sh.append(6)
+    for d in range(N_DTYPES):
+        var desc = DTypeDesc(DTypeCode(UInt8(d)))
+        var base = empty(sh, desc)
+        for i in range(3):
+            for j in range(4):
+                for k in range(6):
+                    var v = (i * 17 + j * 11 + k * 7) % 13
+                    if desc.code == DTypeCode.BOOL:
+                        base.set_item((v % 2) == 1, i, j, k)
+                    elif (
+                        desc.code == DTypeCode.COMPLEX64
+                        or desc.code == DTypeCode.COMPLEX128
+                    ):
+                        base.set_item(
+                            ComplexSIMD[DType.float64, 1](
+                                Float64(v), Float64(12 - v)
+                            ),
+                            i,
+                            j,
+                            k,
+                        )
+                    else:
+                        base.set_item(v, i, j, k)
+        # Non-zero-offset, negative-stride, strided 3-D view: shape (2, 4, 3)
+        var view = base[1:, ::-1, ::2]
+        var vc = view.copy()
+        for ax in range(3):
+            assert_equal(
+                _logical_hex(
+                    sort(view, Optional[Int](ax), Optional[String]("stable"))
+                ),
+                _logical_hex(
+                    sort(vc, Optional[Int](ax), Optional[String]("stable"))
+                ),
+            )
+            assert_equal(
+                _logical_hex(
+                    sort(view, Optional[Int](ax), Optional[String]("quicksort"))
+                ),
+                _logical_hex(
+                    sort(vc, Optional[Int](ax), Optional[String]("quicksort"))
+                ),
+            )
+            assert_equal(
+                _logical_hex(
+                    argsort(view, Optional[Int](ax), Optional[String]("stable"))
+                ),
+                _logical_hex(
+                    argsort(vc, Optional[Int](ax), Optional[String]("stable"))
+                ),
+            )
+            var mid = view.shape(ax) // 2
+            var pv = partition(view, mid, Optional[Int](ax))
+            var pc = partition(vc, mid, Optional[Int](ax))
+            assert_equal(_logical_hex(pv), _logical_hex(pc))
+            var apv = argpartition(view, mid, Optional[Int](ax))
+            var apc = argpartition(vc, mid, Optional[Int](ax))
+            assert_equal(_logical_hex(apv), _logical_hex(apc))
+
+        # 1-D sliced searchsorted across all 14 dtypes (direct O(1)-space path)
+        var s1 = sort(
+            base[1, 2, :], Optional[Int](0), Optional[String]("stable")
+        )
+        var q1 = base[2, 1, 1:5]
+        assert_equal(
+            _logical_hex(searchsorted(s1, q1, "left")),
+            _logical_hex(searchsorted(s1.copy(), q1.copy(), "left")),
+        )
+        assert_equal(
+            _logical_hex(searchsorted(s1, q1, "right")),
+            _logical_hex(searchsorted(s1.copy(), q1.copy(), "right")),
+        )
 
 
 def main() raises:

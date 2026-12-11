@@ -180,7 +180,7 @@ def _flat_l2_f32(ptr: Pointer[Float32, MutUntrackedOrigin], n: Int) -> Float32:
 def _load_abs_elem(arr: NDArray, byte_off: Int) -> Float64:
     """Load element magnitude ``|x|`` at ``byte_off`` as ``Float64``."""
     var code = arr.dtype().code
-    var ptr = arr.data_ptr()
+    var ptr = arr.buffer_ptr()
     var res: Float64
     if code == DTypeCode.FLOAT64:
         res = abs(load_scalar[DType.float64](ptr, byte_off))
@@ -201,7 +201,7 @@ def _load_abs_elem(arr: NDArray, byte_off: Int) -> Float64:
 def _is_nonzero_elem(arr: NDArray, byte_off: Int) -> Bool:
     """Return whether element at ``byte_off`` is non-zero."""
     var code = arr.dtype().code
-    var ptr = arr.data_ptr()
+    var ptr = arr.buffer_ptr()
     var res: Bool
     if code == DTypeCode.FLOAT64:
         res = load_scalar[DType.float64](ptr, byte_off) != 0.0
@@ -222,7 +222,7 @@ def _is_nonzero_elem(arr: NDArray, byte_off: Int) -> Bool:
 def _store_real_out(dst: NDArray, cell: Int, val: Float64):
     """Store scalar real norm value into C-contiguous output ``dst``."""
     var code = dst.dtype().code
-    var ptr = dst.data_ptr()
+    var ptr = dst.buffer_ptr()
     var off = dst.offset() + cell * dst.itemsize()
     if code == DTypeCode.FLOAT64:
         store_scalar[DType.float64](ptr, off, val)
@@ -246,7 +246,7 @@ def _flat_l2_norm(
     var wcode = flat.dtype().code
     var val: Float64
     if flat.flags_c() or flat.flags_f():
-        var ptr = flat.data_ptr().unsafe_offset(flat.offset())
+        var ptr = flat.data_ptr()
         if wcode == DTypeCode.FLOAT64:
             val = _flat_l2_f64(ptr.unsafe_bitcast[Float64](), n)
         elif wcode == DTypeCode.COMPLEX128:
@@ -265,7 +265,7 @@ def _flat_l2_norm(
         _ = flat.size()
     else:
         var flat_c = flat.copy()
-        var ptr = flat_c.data_ptr().unsafe_offset(flat_c.offset())
+        var ptr = flat_c.data_ptr()
         if wcode == DTypeCode.FLOAT64:
             val = _flat_l2_f64(ptr.unsafe_bitcast[Float64](), n)
         elif wcode == DTypeCode.COMPLEX128:
@@ -343,10 +343,11 @@ def _vector_norm_1d_slice(
         var wcode = work.dtype().code
         if (
             stride == work.itemsize()
-            and (Int(work.data_ptr()) + base_off) % Int(work.dtype().alignment)
+            and (Int(work.buffer_ptr()) + base_off)
+            % Int(work.dtype().alignment)
             == 0
         ):
-            var ptr = work.data_ptr().unsafe_offset(base_off)
+            var ptr = work.buffer_ptr().unsafe_offset(base_off)
             if wcode == DTypeCode.FLOAT64:
                 var r = _flat_l2_f64(ptr.unsafe_bitcast[Float64](), count)
                 _ = work.size()
@@ -497,11 +498,7 @@ def _norm_2axis(
             )
         var out_sv = empty_result(out_shape_sv, out_code_sv)
         var bcnt = out_sv.size()
-        var sp = (
-            sv_f64.data_ptr()
-            .unsafe_offset(sv_f64.offset())
-            .unsafe_bitcast[Float64]()
-        )
+        var sp = sv_f64.data_ptr().unsafe_bitcast[Float64]()
         for cell in range(bcnt):
             var v_sv: Float64 = 0.0
             if k_sv > 0:
@@ -994,11 +991,7 @@ def _cond_impl(x: NDArray, p_kind: Int, p_val: Float64) raises -> NDArray:
         var sv = _cond_svdvals(work)
         var sv_f64 = cast_work(sv, DTypeCode.FLOAT64)
         var k = m if m < n else n
-        var sp = (
-            sv_f64.data_ptr()
-            .unsafe_offset(sv_f64.offset())
-            .unsafe_bitcast[Float64]()
-        )
+        var sp = sv_f64.data_ptr().unsafe_bitcast[Float64]()
         var index = List[Int](length=batch_ndim, fill=0)
         for cell in range(batch_count):
             var base = work.offset() + offset_at(index, bstrides, batch_ndim)
@@ -1026,22 +1019,10 @@ def _cond_impl(x: NDArray, p_kind: Int, p_val: Float64) raises -> NDArray:
         var si = cast_work(_cond_svdvals(inv_x), DTypeCode.FLOAT64)
         nx_f64 = empty_result(batch, DTypeCode.FLOAT64)
         ninv_f64 = empty_result(batch, DTypeCode.FLOAT64)
-        var sxp = (
-            sx.data_ptr().unsafe_offset(sx.offset()).unsafe_bitcast[Float64]()
-        )
-        var sip = (
-            si.data_ptr().unsafe_offset(si.offset()).unsafe_bitcast[Float64]()
-        )
-        var nxp = (
-            nx_f64.data_ptr()
-            .unsafe_offset(nx_f64.offset())
-            .unsafe_bitcast[Float64]()
-        )
-        var nip = (
-            ninv_f64.data_ptr()
-            .unsafe_offset(ninv_f64.offset())
-            .unsafe_bitcast[Float64]()
-        )
+        var sxp = sx.data_ptr().unsafe_bitcast[Float64]()
+        var sip = si.data_ptr().unsafe_bitcast[Float64]()
+        var nxp = nx_f64.data_ptr().unsafe_bitcast[Float64]()
+        var nip = ninv_f64.data_ptr().unsafe_bitcast[Float64]()
         for cell in range(batch_count):
             var s1: Float64 = 0.0
             var s2: Float64 = 0.0
@@ -1062,16 +1043,8 @@ def _cond_impl(x: NDArray, p_kind: Int, p_val: Float64) raises -> NDArray:
             _norm_2axis(inv_x, -2, -1, p_kind, p_val, False), DTypeCode.FLOAT64
         )
 
-    var nxp2 = (
-        nx_f64.data_ptr()
-        .unsafe_offset(nx_f64.offset())
-        .unsafe_bitcast[Float64]()
-    )
-    var nip2 = (
-        ninv_f64.data_ptr()
-        .unsafe_offset(ninv_f64.offset())
-        .unsafe_bitcast[Float64]()
-    )
+    var nxp2 = nx_f64.data_ptr().unsafe_bitcast[Float64]()
+    var nip2 = ninv_f64.data_ptr().unsafe_bitcast[Float64]()
     var index = List[Int](length=batch_ndim, fill=0)
     for cell in range(batch_count):
         var base = work.offset() + offset_at(index, bstrides, batch_ndim)

@@ -8,7 +8,7 @@ from std.collections import List
 from std.math import cos, pi, sin, sqrt
 from std.testing import assert_equal, assert_true, TestSuite
 
-from mojito.array import NDArray, empty
+from mojito.array import NDArray, empty, zeros
 from mojito.dtype import DTypeCode, DTypeDesc
 from mojito.scalar import ComplexSIMD
 from mojito import fft
@@ -129,7 +129,9 @@ comptime FORWARD = 2
 
 
 def test_impulse_and_constant() raises:
-    var impulse = empty(
+    # The impulse must be a true delta: ``empty`` leaves the other taps
+    # uninitialized (visible under ASan's poison fill), so use ``zeros``.
+    var impulse = zeros(
         List[Int](length=1, fill=4), DTypeDesc(DTypeCode.FLOAT64)
     )
     impulse.set_item(1.0, 0)

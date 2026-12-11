@@ -6,7 +6,7 @@ from mojito import ABI_VERSION, MAXDIMS, ORACLE_NUMPY_VERSION, VERSION
 
 
 def test_package_constants() raises:
-    assert_equal(VERSION, "1.3.0")
+    assert_equal(VERSION, "1.4.0")
     assert_equal(ORACLE_NUMPY_VERSION, "2.5.5")
     assert_equal(MAXDIMS, 64)
     assert_equal(ABI_VERSION, 1)

@@ -30,8 +30,9 @@ plan and pre-cast operands into the monomorphized runner.
 from std.collections import List
 from std.memory import Pointer, bitcast
 
-from mojito.array import NDArray, copyto
+from mojito.array import NDArray, buffers_overlap, copyto
 from mojito.casting import _cast_one
+from mojito.memory import keep_alive
 from mojito.dtype import (
     CODE_ORDER,
     DTypeCode,
@@ -718,7 +719,7 @@ def _dtype_desc(index: Int) -> DTypeDesc:
 
 
 def _same_buffer(x: NDArray, y: NDArray) -> Bool:
-    return Int(x._buffer[].ptr) == Int(y._buffer[].ptr)
+    return buffers_overlap(x, y)
 
 
 def _alias_layout_ok(
@@ -869,7 +870,7 @@ def prepare(
         b_cast = b.astype(b_dtype, order="C", casting="unsafe")
 
     # 7. Choose direct in-place output only when every buffer-sharing input
-    #    has the exact same effective layout (Amendment A1).
+    #    (including ``where``) has the exact same effective layout (Amendment A1).
     var direct = False
     if out:
         if out.value().dtype().code == result_dtype.code:
@@ -878,6 +879,9 @@ def prepare(
                 direct = False
             if not _alias_layout_ok(b, out.value(), loop):
                 direct = False
+            if where:
+                if not _alias_layout_ok(where.value(), out.value(), loop):
+                    direct = False
 
     var temp: NDArray
     if direct:
@@ -990,9 +994,16 @@ def masked_copy(
     var src_strides = effective_strides(
         array_shape(src), array_strides(src), shape
     )
+    var safe_mask = mask
+    var eff_mask_strides = mask_strides.copy()
+    if buffers_overlap(dst, mask):
+        safe_mask = mask.copy()
+        eff_mask_strides = effective_strides(
+            array_shape(safe_mask), array_strides(safe_mask), shape
+        )
     var src_ptr = src.data_ptr()
     var dst_ptr = dst.data_ptr()
-    var mask_ptr = mask.data_ptr()
+    var mask_ptr = safe_mask.data_ptr()
     comptime for s in range(N_DTYPES):
         if src_code == s:
             comptime for d in range(N_DTYPES):
@@ -1003,9 +1014,12 @@ def masked_copy(
                         dst_ptr,
                         dst_strides,
                         mask_ptr,
-                        mask_strides,
+                        eff_mask_strides,
                         shape,
                     )
+                    keep_alive(dst)
+                    keep_alive(src)
+                    keep_alive(safe_mask)
                     return
     raise Error("TypeError: unsupported masked copy")
 
@@ -1230,12 +1244,15 @@ def prepare_unary(
     if a.dtype().code != a_dtype.code:
         a_cast = a.astype(a_dtype, order="C", casting="unsafe")
 
-    # 7. Direct in-place output only when the input alias has the exact
-    #    same effective layout (Amendment A1).
+    # 7. Direct in-place output only when the input and ``where`` aliases have
+    #    the exact same effective layout (Amendment A1).
     var direct = False
     if out:
         if out.value().dtype().code == result_dtype.code:
             direct = _alias_layout_ok(a, out.value(), loop)
+            if where:
+                if not _alias_layout_ok(where.value(), out.value(), loop):
+                    direct = False
 
     var temp: NDArray
     if direct:

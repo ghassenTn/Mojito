@@ -235,7 +235,7 @@ def _make_strided(
         flags = flags | ALIGNED
     return NDArray.unsafe_from_parts(
         ArcPointer(buffer^),
-        ArcPointer(meta^),
+        meta^,
         offset=offset,
         flags=flags,
     )
